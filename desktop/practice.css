@@ -1,0 +1,317 @@
+.pv {
+  --pvDim: color-mix(in srgb, var(--ink) 70%, var(--paper));
+  --pvSoft: color-mix(in srgb, var(--ink) 6%, var(--paper));
+  --pvGreen: #09765b;
+  --pvAccent: #b43e18;
+  height: calc(100dvh - 64px);
+  min-height: 0;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: clamp(14px, 2.6vh, 28px);
+  padding: 3vh 5vw;
+  color: var(--ink);
+  background: var(--paper);
+  font-variant-numeric: tabular-nums;
+}
+.night .pv {
+  --pvGreen: #62d9b7;
+  --pvAccent: #ff885e;
+}
+.pv .pvRow,
+.pv fieldset {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  border: none;
+  margin: 0;
+  padding: 0;
+}
+.pv .pvRow:first-child {
+  justify-content: space-between;
+}
+.pv h1,
+.pv h2 {
+  margin: 0;
+  letter-spacing: -0.045em;
+}
+.pv h1 {
+  font-size: clamp(28px, 3vw, 45px);
+}
+.pv button,
+.pv select,
+.pv input:not([type='range']),
+.pv textarea {
+  padding: 9px 14px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  color: inherit;
+  background: transparent;
+  font: inherit;
+}
+.pv input[type='number'] {
+  width: 77px;
+  padding: 7px;
+}
+.pv input,
+.pv textarea {
+  accent-color: var(--pvAccent);
+}
+.pv textarea,
+.pv input:not([type='range'], [type='checkbox']) {
+  cursor: text;
+  user-select: text;
+}
+.pv small,
+.pv [role='status'] {
+  color: var(--pvDim);
+}
+.pv small {
+  display: block;
+  text-transform: uppercase;
+  letter-spacing: 0.1em;
+  font-weight: 600;
+}
+.pv button[aria-pressed='true'] {
+  background: var(--pvSoft);
+  color: var(--pvAccent);
+  border-color: currentColor;
+}
+.pv button.pvHot {
+  background: var(--ink);
+  color: var(--paper);
+  min-width: 94px;
+}
+.pv button:disabled,
+.pv fieldset:disabled {
+  opacity: 0.55;
+}
+.pv :focus-visible {
+  outline: 2px solid var(--pvAccent);
+  outline-offset: 2px;
+}
+.pvMenu {
+  display: grid;
+  grid-template-columns: 1.55fr 1fr;
+  gap: 7vw;
+  margin: auto 0;
+}
+.pvMenu small {
+  margin: 3vh 0 1.5vh;
+}
+.pvMenu button {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  justify-content: space-between;
+  padding: 2.4vh 0;
+  gap: 14px;
+  text-align: left;
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  border-radius: 0;
+  font-size: 17px;
+  overflow-wrap: anywhere;
+}
+.pvMenu b {
+  display: block;
+  font-size: clamp(26px, 3vw, 46px);
+  font-weight: 550;
+  letter-spacing: -0.05em;
+  color: var(--ink);
+  margin-bottom: 6px;
+}
+.pvMenu span {
+  font-size: 15px;
+  color: var(--pvDim);
+  flex: 1;
+}
+.pvMenu svg {
+  width: 30%;
+  height: 10vh;
+  fill: none;
+  stroke: var(--pvAccent);
+  stroke-width: 3;
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+.pvMenu button:nth-of-type(2) svg {
+  stroke: var(--pvGreen);
+}
+.pvMenu button:nth-of-type(3) svg {
+  stroke: var(--b);
+}
+.pvForm,
+.pv form {
+  display: grid;
+  gap: 18px;
+}
+.pvForm {
+  width: min(620px, 95%);
+  margin: auto;
+  line-height: 1.5;
+}
+.pvForm textarea {
+  width: 100%;
+  display: block;
+}
+.pvTitle {
+  flex: 1;
+  min-width: 0;
+}
+.pvTitle strong {
+  display: block;
+  font-size: 21px;
+  margin-top: 6px;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.pvPush {
+  flex: 1;
+}
+.pvChart {
+  flex: 1;
+  min-height: 240px;
+  display: flex;
+  flex-direction: column;
+  padding: 18px 20px;
+  background: var(--pvSoft);
+  border-radius: 18px;
+}
+.pvChart svg {
+  flex: 1;
+  width: 100%;
+  min-height: 0;
+  cursor: grab;
+  touch-action: none;
+}
+.pvChart svg:active {
+  cursor: grabbing;
+}
+.pvChart text,
+.pvChart circle {
+  fill: var(--ink);
+  font-size: 12px;
+}
+.pvChart text:not(.pvNote) {
+  fill: var(--pvDim);
+}
+.pvChart .pvNote {
+  font-size: 13px;
+  font-weight: 600;
+  stroke: var(--pvSoft);
+  stroke-width: 4;
+  paint-order: stroke;
+}
+.pvChart path {
+  fill: none;
+  stroke: var(--ink);
+  stroke-linejoin: round;
+  stroke-linecap: round;
+}
+.pvChart .pvGrid {
+  opacity: 0.09;
+}
+.pvChart .pvTarget {
+  opacity: 0.32;
+  stroke-width: 7;
+}
+.pvChart .pvNow,
+.pvChart .pvMiss {
+  stroke: var(--pvAccent);
+  stroke-width: 2;
+}
+.pvChart .pvMiss,
+.pvChart .pvHit {
+  stroke-width: 3;
+}
+.pvChart .pvHit {
+  stroke: var(--pvGreen);
+}
+.pv dialog {
+  color: var(--ink);
+  background: var(--paper);
+  border: 1px solid var(--line);
+  width: min(670px, 90%);
+  max-height: 78vh;
+  border-radius: 18px;
+  padding: 28px;
+  overflow: auto;
+}
+.pv dialog > button {
+  float: right;
+}
+.pv dialog section {
+  border-top: 1px solid var(--line);
+  margin-top: 20px;
+}
+.pv dialog::backdrop {
+  background: #0007;
+}
+@media (max-width: 1100px) {
+  .pv {
+    padding: 2.5vh 3vw;
+    font-size: 13px;
+  }
+  .pv .pvRow,
+  .pv fieldset {
+    gap: 7px;
+  }
+  .pv button,
+  .pv select {
+    padding-inline: 10px;
+  }
+  .pvMenu {
+    gap: 5vw;
+  }
+  .pv .pvMenu button {
+    padding-inline: 0;
+  }
+  .pvRow input[type='range'] {
+    width: 90px;
+  }
+}
+.pv input[type='range'] {
+  --c: var(--pvAccent);
+  height: 24px;
+  background: linear-gradient(
+      to right,
+      var(--c) var(--v),
+      color-mix(in srgb, var(--ink) 45%, transparent) var(--v)
+    )
+    center / 100% 5px no-repeat;
+}
+.pv input[type='range']::-webkit-slider-thumb {
+  width: 15px;
+  height: 15px;
+  background: var(--c);
+  box-shadow: 0 0 0 2px var(--paper);
+}
+.pv .pvLevel {
+  min-width: 4.8em;
+  text-align: right;
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.pv .pvRow:last-of-type {
+  flex-wrap: wrap;
+}
+.pv .pvReview h2 {
+  margin-top: 10px;
+  font-size: clamp(28px, 3vw, 42px);
+}
+.pv .pvReview .pvRow {
+  flex-wrap: wrap;
+  margin-block: 18px;
+}
+.pv #pvFeedback {
+  border-left: 4px solid var(--pvAccent);
+  padding: 4px 0 4px 18px;
+  margin-block: 24px;
+  font-size: 18px;
+  line-height: 1.5;
+}
+.pv #pvDetails {
+  line-height: 1.5;
+}

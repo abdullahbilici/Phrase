@@ -1,0 +1,391 @@
+import type { AudioBridge, PitchPoint, TransportState } from './v2.ts'
+import {
+  type Rig,
+  type Tone,
+  type Block,
+  type Point,
+  type Patch,
+  type Model,
+  register,
+  factoryRig,
+  validDraft,
+  patch,
+  terminal,
+  detach,
+  capture,
+  recall,
+} from './graph.ts'
+export type Device = {
+  name: string
+  inputs: number
+  outputs: number
+  separate?: boolean
+  inputRates?: number[]
+  outputRates?: number[]
+  inputBlocks?: number[]
+  outputBlocks?: number[]
+  rates: number[]
+  blocks: number[]
+}
+export type Options = {
+  outputRate?: number
+  input: string
+  output: string
+  rate: number
+  block: number
+  channel: number
+  inputGain: number
+  outputGain: number
+  pedal: boolean
+  waves: boolean
+}
+export type Meters = {
+  outputRate?: number
+  outputBlock?: number
+  pitches?: PitchPoint[]
+  transport?: TransportState
+  live: boolean
+  rate: number
+  block: number
+  frames: number
+  input: number
+  output: number
+  hz: number | null
+  dsp: number
+  cpu: number
+  appCPU: number
+  preClip?: number
+  clipPeak?: number
+  clippedFrames?: number
+  xruns: number
+  nodes: { id: string; peak: number; dsp: number; wave: number[] }[]
+}
+export type Preview = {
+  kind: string
+  input: number[]
+  output: number[]
+  x: number[]
+  unit: string
+}
+declare global {
+  interface Window {
+    phrase: AudioBridge & {
+      init(): Promise<{
+        models: Model[]
+        factory: Record<string, Patch>
+        saved: Rig[]
+        errors: string[]
+      }>
+      modelsFolder(): Promise<void>
+      save(r: Rig): Promise<void>
+      dirty(v: boolean): Promise<void>
+      apply(p: Patch): Promise<void>
+      set(data: { id: string; param: string; value: number }): Promise<void>
+      preview(id: string): Promise<Preview>
+      devices(): Promise<Device[]>
+      audio(opts: Options | null): Promise<void>
+      meters(): Promise<Meters>
+      monitor(o: Options): Promise<void>
+    }
+  }
+}
+export const api = window.phrase,
+  json = JSON.stringify,
+  clone = structuredClone
+// Wiring and positions belong to the rig. Each snapshot owns all module settings.
+function syncSnapshots(r: Rig) {
+  const current = capture(r)
+  for (const [i, scene] of r.scenes.entries()) {
+    scene.id ??= crypto.randomUUID()
+    if (i === r.active) scene.tone = current
+    else {
+      const prior = new Map(scene.tone.map((t) => [t.id, t]))
+      scene.tone = current.map((t) => {
+        const previous = prior.get(t.id)
+        return previous?.model === t.model ? previous : clone(t)
+      })
+    }
+  }
+}
+function fingerprint(r: Rig) {
+  return json({ ...r, edges: [...r.edges].sort() })
+}
+export class Draft {
+  past: Rig[] = []
+  future: Rig[] = []
+  bank = 0
+  other: ReturnType<typeof capture>
+  selected: string
+  saved?: Rig
+  private signature = ''
+  // A module added after Save has no settings in the saved snapshot yet.
+  private added = new Map<string, Tone>()
+  trackAdded(next: Rig) {
+    const known = new Set(this.r.nodes.map((n) => n.id))
+    for (const t of next.scenes[next.active].tone) {
+      if (!known.has(t.id) && !this.added.has(t.id))
+        this.added.set(t.id, clone(t))
+    }
+  }
+  remember(r: Rig) {
+    this.saved = clone(r)
+    this.signature = fingerprint(r)
+  }
+  view?: Point & { scale: number }
+  constructor(
+    public r: Rig,
+    saved = true,
+  ) {
+    // Older files can contain a newer audible tone than their active snapshot.
+    syncSnapshots(r)
+    if (saved) this.remember(r)
+    this.selected = 'input'
+    this.other = capture(r)
+  }
+  savedScene(i: number) {
+    const scene = this.r.scenes[i]
+    const saved = this.saved?.scenes.find((s) => s.id === scene?.id)
+    if (!saved) return
+    const previous = new Map(saved.tone.map((t) => [t.id, t]))
+    return {
+      ...saved,
+      tone: scene.tone.map(
+        (t) => previous.get(t.id) ?? this.added.get(t.id) ?? t,
+      ),
+    }
+  }
+  modified(i: number) {
+    const saved = this.savedScene(i)
+    const scene = this.r.scenes[i]
+    return (
+      !saved ||
+      saved.name !== scene.name ||
+      json(saved.tone) !== json(scene.tone)
+    )
+  }
+  get dirty() {
+    return fingerprint(this.r) !== this.signature
+  }
+}
+export const library = new Map<string, Draft>()
+export let d: Draft
+export const ui = {
+  compare: false,
+  live: false,
+  ports: false,
+  lib: null as Point | null,
+  modal: '',
+  message: '',
+  error: '',
+  saving: false,
+  revision: 0,
+}
+let draw = () => {},
+  timer = 0,
+  previousDirty = false
+export function refresh() {
+  draw()
+}
+export function notice(msg: unknown) {
+  ui.message = String(msg).replace(/^.*Error: /, '')
+  clearTimeout(timer)
+  timer = window.setTimeout(() => {
+    ui.message = ''
+    draw()
+  }, 4200)
+  draw()
+}
+export async function init(render: () => void) {
+  draw = render
+  window.addEventListener('phrase-studio-dirty', onStudioEdits)
+  const data = await api.init()
+  register(data.models)
+  for (const r of [
+    ...Object.entries(data.factory).map(([n, p]) => factoryRig(n, p)),
+    ...data.saved,
+  ]) {
+    if (validDraft(r)) library.set(r.id, new Draft(r))
+    else data.errors.push(r.id)
+  }
+  choose(library.get(localStorage.current) || library.values().next().value!)
+  if (data.errors.length)
+    notice('Unavailable rigs: ' + data.errors.join(', '))
+}
+export function choose(next: Draft) {
+  d = next
+  localStorage.current = d.r.id
+  ui.lib = null
+  sync()
+}
+export const find = (id: string) => d.r.nodes.find((n) => n.id === id)!
+type Change = { id: string; param: string; value: number }
+let pending: { doc: Patch; one?: Change; token: number } | undefined,
+  busy = false,
+  serial = 0,
+  accepted = ''
+let studioDirty = false
+function onStudioEdits(event: Event) {
+  if (!(event instanceof CustomEvent) || typeof event.detail !== 'boolean')
+    return
+  if (studioDirty === event.detail) return
+  studioDirty = event.detail
+  reportEdits()
+}
+function reportEdits() {
+  const dirty = studioDirty || [...library.values()].some((v) => v.dirty)
+  if (dirty !== previousDirty) {
+    previousDirty = dirty
+    void api.dirty(dirty)
+  }
+}
+function sync(one?: Change) {
+  reportEdits()
+  serial++
+  try {
+    const doc = clone(patch(d.r))
+    pending = { doc, one: pending || ui.error ? undefined : one, token: serial }
+    ui.error = ''
+    if (!busy) requestAnimationFrame(send)
+  } catch (e) {
+    pending = undefined
+    ui.error = (e as Error).message
+  }
+  draw()
+}
+async function send() {
+  if (!pending || busy) return
+  busy = true
+  const { doc, one, token } = pending
+  pending = undefined
+  try {
+    if (json(doc) !== accepted) {
+      if (one && accepted) await api.set(one)
+      else await api.apply(doc)
+      accepted = json(doc)
+      ui.revision++
+    }
+  } catch (e) {
+    accepted = ''
+    if (token === serial) {
+      ui.error = String(e).split('Error: ').at(-1)!
+      if (ui.error.includes('changing Rig latency')) notice(ui.error)
+    }
+  } finally {
+    busy = false
+    draw()
+    requestAnimationFrame(send)
+  }
+}
+export function change(action: (r: Rig) => void, one?: Change, base = d.r) {
+  const next = clone(d.r)
+  try {
+    action(next)
+    syncSnapshots(next)
+  } catch (e) {
+    notice(e)
+    return
+  }
+  if (json(next) === json(d.r)) return
+  if (d.past.at(-1) !== base) {
+    d.past.push(base)
+    if (d.past.length > 80) d.past.shift()
+  }
+  if (next.nodes.length > d.r.nodes.length) d.trackAdded(next)
+  d.r = next
+  d.future = []
+  sync(one)
+}
+export function resetScene(i: number) {
+  const saved = d.savedScene(i)
+  if (!saved || ui.live || ui.saving) return
+  change((r) => {
+    r.scenes[i] = clone(saved)
+    if (r.active === i) recall(r, saved.tone)
+  })
+}
+export function deleteScene(i: number) {
+  if (ui.live || d.r.scenes.length < 2) return
+  change((r) => {
+    r.scenes.splice(i, 1)
+    if (i < r.active) r.active--
+    else if (i === r.active) {
+      r.active = Math.min(i, r.scenes.length - 1)
+      recall(r, r.scenes[r.active].tone)
+    }
+  })
+}
+export function resetRig() {
+  if (ui.live || ui.saving || !d.saved || !d.dirty) return
+  const restored = clone(d.saved)
+  if (!restored.nodes.some((n) => n.id === d.selected)) d.selected = 'input'
+  change((next) => Object.assign(next, restored))
+}
+export function history(redo = false) {
+  if (ui.live) return
+  const r = (redo ? d.future : d.past).pop()
+  if (r) {
+    ;(redo ? d.past : d.future).push(d.r)
+    d.r = r
+    sync()
+  }
+}
+export function remove(n: Block) {
+  if (terminal(n) || ui.live) return
+  change((r) => {
+    detach(r, n.id)
+    r.nodes = r.nodes.filter((v) => v.id !== n.id)
+  })
+}
+export function setParam(n: Block, param: string, value: number, base?: Rig) {
+  change(
+    (r) => (r.nodes.find((v) => v.id === n.id)!.params[param] = value),
+    n.model === 'mixer' ? undefined : { id: n.id, param, value },
+    base,
+  )
+}
+export function scene(i: number) {
+  if (!d.r.scenes[i]) return
+  change((r) => {
+    r.active = i
+    recall(r, r.scenes[i].tone)
+  })
+}
+export function swap() {
+  const tone = capture(d.r)
+  change((r) => recall(r, d.other))
+  d.other = tone
+  d.bank = 1 - d.bank
+  draw()
+}
+export async function save(copy?: string) {
+  if (ui.saving) return
+  const target = d,
+    doc = clone(d.r)
+  if (copy) {
+    doc.name = copy
+    doc.id = crypto.randomUUID()
+  }
+  ui.saving = true
+  draw()
+  try {
+    const destination =
+      copy || !target.saved
+        ? await (await import('./library.tsx')).saveDestination('rig')
+        : undefined
+    if (destination === null) return
+    await api.save(doc)
+    if (destination !== undefined)
+      await api.library({ action: 'move', id: doc.id, folder: destination })
+    if (copy) {
+      const draft = new Draft(doc)
+      library.set(doc.id, draft)
+      if (target === d) choose(draft)
+    } else target.remember(doc)
+    sync()
+  } catch (e) {
+    notice(e)
+  } finally {
+    ui.saving = false
+    draw()
+  }
+}

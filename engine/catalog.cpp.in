@@ -1,0 +1,47 @@
+#include "engine/module.hpp"
+#include <cmath>
+#include <iostream>
+#include <set>
+#include <stdexcept>
+
+namespace phrase {
+@declarations@
+namespace {
+Catalog hostModels;
+bool sealed = false;
+}
+void installHostModels(Catalog models) {
+    if (sealed) throw std::logic_error("Catalog already in use");
+    hostModels = std::move(models);
+}
+const Catalog& catalog() {
+    static const auto all = [] {
+        Catalog models;
+@calls@
+        sealed = true;
+        // Keep string views stable as optional host models are appended.
+        models.reserve(models.size() + hostModels.size());
+        std::set<std::string_view> ids{"input", "output", "splitter", "mixer"};
+        auto validate = [&](const Model& m) {
+            if (m.id.empty() || !ids.insert(m.id).second || !m.create || m.name.empty() || m.category.empty())
+                throw std::logic_error("Invalid or duplicate model");
+            std::set<std::string_view> params;
+            for (const auto& p : m.parameters)
+                if (p.id.empty() || !params.insert(p.id).second || !std::isfinite(p.minimum)
+                    || !std::isfinite(p.maximum) || !(p.minimum <= p.initial && p.initial <= p.maximum))
+                    throw std::logic_error("Invalid parameter");
+        };
+        for (const auto& m : models) validate(m);
+        for (auto& model : hostModels) {
+            if (ids.contains(model.id)) {
+                std::cerr << "Skipping duplicate host model: " << model.id << '\n';
+                continue;
+            }
+            models.push_back(std::move(model));
+            validate(models.back());
+        }
+        return models;
+    }();
+    return all;
+}
+}
