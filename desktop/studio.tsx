@@ -335,7 +335,7 @@ function Row({ t, i, total }: { t: Track; i: number; total: number }) {
               )}
             </div>
           ) : (
-            <small>{t.source === 'wet' ? 'Printed FX' : 'Stereo'}</small>
+            <small>{t.source === 'wet' ? 'Recorded tone' : 'Stereo'}</small>
           )}
           <div className="st-switches">
             <button
@@ -538,7 +538,7 @@ export function Studio() {
         </button>
         <button
           disabled={locked || !length}
-          title="Save as a new recording in Library"
+          title="Save project and reuse the original recordings"
           onClick={() => run(() => save())}
         >
           Save{s.dirty ? ' •' : ''}
@@ -752,7 +752,7 @@ export function Studio() {
             </button>
           )}
           {s.busy
-            ? 'Working…'
+            ? s.message || 'Working…'
             : s.message ||
               (!s.warning &&
                 (s.select
@@ -812,8 +812,9 @@ export function Studio() {
       <dialog ref={guide} aria-label="Editing guide">
         <h2>Editing guide</h2>
         <p>
-          Open a Jam recording in Library. Apply a rig to the dry guitar to hear
-          it instead of the printed effects. Use M to mute and S to solo.
+          Studio rebuilds wet guitar from the dry audio, recorded rig, input
+          gain and changes during the take. Older takes keep their printed
+          effects. Apply a different rig to the dry guitar to compare tones.
         </p>
         <p>
           Drag a clip to move it. Drag its edges to trim or its top corners to
@@ -828,9 +829,9 @@ export function Studio() {
           armed tracks. Choose a previous take to compare.
         </p>
         <p>
-          Save creates a new recording for Practice. Export WAV writes the full
-          stereo mix. Monitoring output and hardware gain do not affect the
-          file.
+          Save stores edits and links to the original recordings. Keep those
+          sources available. Export WAV writes the stereo mix with the active
+          tracks and effects. Monitoring volume does not affect the file.
         </p>
         <button onClick={() => guide.current?.close()}>Close</button>
       </dialog>

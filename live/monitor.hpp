@@ -43,7 +43,7 @@ public:
     juce::AudioIODevice* device=nullptr;
     juce::AudioIODevice* sink=nullptr;
     OutputStream* stream=nullptr;
-    void capture(const Rig&, std::span<const float> input, float peak, double seconds, double rate, float pre, unsigned clippedFrames) noexcept;
+    void capture(const Rig&, std::span<const float> rawInput, float peak, double seconds, double rate, float pre, unsigned clippedFrames) noexcept;
     juce::var levels(double rate,int block);
     void configure(const juce::var&);
 };

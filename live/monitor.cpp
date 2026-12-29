@@ -7,11 +7,10 @@
 namespace phrase {
 using namespace juce;
 
-void Monitor::capture(const Rig& rig,std::span<const float> input,float peak,double seconds,double rate,float pre,unsigned clippedFrames) noexcept {
-    pitch.push(input,frames,rate);
-    for (auto x : input) {
-        dry = std::max(dry,std::abs(x));
-    }
+void Monitor::capture(const Rig& rig,std::span<const float> rawInput,float peak,double seconds,double rate,float pre,unsigned clippedFrames) noexcept {
+    pitch.push(rawInput,frames,rate);
+    // The input meter and calibration follow the rig's post-trim signal.
+    dry = std::max(dry,rig.meter(Rig::input).peak);
     wet = std::max(wet,peak);
     prePeak=std::max(prePeak,pre);
     if (frames-lastClip>=2*rate) overload=0;
@@ -32,7 +31,7 @@ void Monitor::capture(const Rig& rig,std::span<const float> input,float peak,dou
     const auto width=snap.nodes.front().wave.size();
     const auto duration=accumulated+nextFrame-frames;
     const auto first=std::size_t(std::ceil(accumulated*width/duration));
-    const auto end=std::min(width,std::size_t(std::ceil((accumulated+input.size())*width/duration)));
+    const auto end=std::min(width,std::size_t(std::ceil((accumulated+rawInput.size())*width/duration)));
     for (std::size_t i=0;i<count;++i) {
         auto& r=snap.nodes[i];
         const auto name=rig.id(i);
@@ -46,7 +45,7 @@ void Monitor::capture(const Rig& rig,std::span<const float> input,float peak,dou
         }
         const auto meter=rig.meter(i);
         r.peak=std::max(r.peak,meter.peak);
-        r.dsp+=meter.budgetPercent*input.size();
+        r.dsp+=meter.budgetPercent*rawInput.size();
         if (snap.waves) {
             auto src=rig.signal(i);
             for (auto k=first;k<end;++k) {
@@ -55,9 +54,9 @@ void Monitor::capture(const Rig& rig,std::span<const float> input,float peak,dou
             }
         }
     }
-    accumulated+=input.size();
+    accumulated+=rawInput.size();
     elapsed+=seconds;
-    frames+=input.size();
+    frames+=rawInput.size();
     if (frames < nextFrame) return;
     nextFrame+=rate/60.;
     for (std::size_t i=0;i<count;++i) snap.nodes[i].dsp/=accumulated;

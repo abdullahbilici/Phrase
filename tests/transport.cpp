@@ -1,6 +1,8 @@
 #include "check.hpp"
 #include "live/transport.hpp"
-#include "engine/session.hpp"
+#include "live/reamp.hpp"
+#include <sstream>
+#include <cstring>
 #include <juce_audio_formats/juce_audio_formats.h>
 #include <thread>
 #include <filesystem>
@@ -47,6 +49,72 @@ int transportTest() {
     for (int i=0;i<48000;++i) {
         raw[i]=i%2?.125f:-.5f;
         fx[i]=.25f;
+    }
+    // Exercise the same bridge adoption, gain smoothing, recording and replay
+    // as a live callback. A superseded patch must never reach the timeline.
+    {
+        phrase::installMonoModels({});
+        auto file=temp();
+        auto doc=phrase::document({});
+        phrase::Session session(phrase::compile(doc,48000,64));
+        phrase::Monitor monitor;
+        phrase::Transport capture(48000,true,&session);
+        phrase::Bridge bridge(session,monitor,capture,doc,48000,64);
+        auto request=[&](String line,bool ok=true){
+            const auto r=JSON::parse(bridge.request(line));
+            expect(bool(r["ok"])==ok,"Unexpected bridge response");
+            return r;
+        };
+        const auto start=JSON::parse(R"({"op":"transport","action":"record"})");
+        start.getDynamicObject()->setProperty("dryPath",file.getFile().getFullPathName());
+        request(R"({"op":"apply","rig":{"version":1,"nodes":[],"output":"input"}})");
+        request(JSON::toString(start,true),false);
+        expect(!file.getFile().exists(),"Pending graph started a recording");
+        session.render(std::span(raw).first(64));
+        request(R"({"op":"monitor","inputGain":-60})");
+        const auto first=request(JSON::toString(start,true))["transport"]["snapshot"];
+        expect(first["events"].size()==0 && int(first["block"])==64 &&
+               std::abs(double(first["inputGain"])+60)<1.e-5,"Initial snapshot");
+        float level=monitor.inputGain;
+        std::vector<float> reference;
+        for (int i=0;i<50;++i) {
+            if (i==1) {
+                request(R"({"op":"preset","name":"lead"})");
+                request(R"({"op":"preset","name":"clean"})");
+                request(R"({"op":"monitor","inputGain":6})");
+            }
+            if (i==2) request(R"({"op":"set","id":"eq","param":"treble","value":-3})");
+            if (i==17) request(R"({"op":"monitor","inputGain":-6})");
+            if (i==25) request(R"({"op":"preset","name":"mono"})");
+            const auto source=std::span(raw).subspan(i*64,64);
+            const float before=level, target=monitor.inputGain;
+            std::array<float,64> scaled;
+            for (int j=0;j<64;++j) {
+                level+=float(1./(.003*48000))*(target-level);
+                scaled[j]=source[j]*level;
+            }
+            auto output=session.render(scaled);
+            reference.insert(reference.end(),output.begin(),output.end());
+            capture.render(source,output,gain,nullptr,0,0,target,before);
+        }
+        const auto plan=request(R"({"op":"transport","action":"finish"})")["transport"]["snapshot"];
+        const auto edits=plan["events"];
+        expect(edits.size()==4 && int(edits[0]["frame"])==64 &&
+               edits[0]["patch"]["nodes"][2]["model"]=="clean-amp" &&
+               int(edits[1]["frame"])==13*64 && int(edits[2]["frame"])==17*64 &&
+               int(edits[3]["frame"])==25*64,"Wrong sample stamp or patch");
+        expect(plan["modelHashes"]["cab-ir"].toString().length()==64,"Missing model hash");
+        verify(file.getFile(),{raw.begin(),raw.begin()+reference.size()});
+        std::istringstream input(std::string(reinterpret_cast<const char*>(raw.data()),reference.size()*sizeof(float)));
+        std::ostringstream output;
+        phrase::renderSnapshot(plan,48000,int(reference.size()),input,output);
+        auto bytes=output.str();
+        expect(bytes.size()==reference.size()*sizeof(float),"Wrong replay length");
+        for (float& value:reference) {
+            float copy;
+            std::memcpy(&copy,bytes.data()+(&value-reference.data())*sizeof(float),sizeof(float));
+            expect(std::abs(copy-value)<1.e-6f,"Replay differs from live output");
+        }
     }
     auto render=[&](int count) {
         std::fill(mix.begin(),mix.end(),0.f);

@@ -1,4 +1,5 @@
 #include "transport.hpp"
+#include "automation.hpp"
 #include "engine/session.hpp"
 #include <juce_audio_formats/juce_audio_formats.h>
 #include <array>
@@ -66,13 +67,17 @@ struct MonoFile {
 // region on overflow: reject the take instead of silently shifting its time.
 struct Take {
     static constexpr unsigned capacity=1u<<19;
-    std::array<float,capacity> dry{},wet{};
+    std::array<float,capacity> dry{};
+    std::vector<float> wet;
+    std::unique_ptr<Automation> automation;
     std::atomic<unsigned> head{},tail{};
     std::atomic<bool> done{},failed{};
-    MonoFile left,right;
+    MonoFile left;
+    std::unique_ptr<MonoFile> right;
     std::thread worker;
-    Take(const File& a,const File& b,double rate)
-        : left(a,rate),right(b,rate),worker([this]{ drain(); }) {}
+    Take(const File& a,const File& b,double rate,std::unique_ptr<Automation> plan)
+        : wet(plan ? 0 : capacity),automation(std::move(plan)),left(a,rate),
+          right(automation ? nullptr : std::make_unique<MonoFile>(b,rate)),worker([this]{ drain(); }) {}
     ~Take() { if (worker.joinable()) finish(); }
     bool finish() {
         done=true;
@@ -91,7 +96,7 @@ struct Take {
         }
         if (capture) dry[received++%capacity]=a;
         if (skip) { --skip; return true; }
-        wet[h%capacity]=b;
+        if (right) wet[h%capacity]=b;
         head.store(h+1,std::memory_order_release);
         return true;
     }
@@ -106,11 +111,11 @@ struct Take {
                 continue;
             }
             const unsigned i=t%capacity,n=std::min({pending,capacity-i,8192u});
-            if (!left.write(dry.data()+i,n) || !right.write(wet.data()+i,n)) failed=true;
+            if (!left.write(dry.data()+i,n) || (right && !right->write(wet.data()+i,n))) failed=true;
             t+=n;
             tail.store(t,std::memory_order_release);
         }
-        if (!left.finish() || !right.finish()) failed=true;
+        if (!left.finish() || (right && !right->finish())) failed=true;
     }
 };
 
@@ -153,6 +158,7 @@ struct State {
     int duration{},beat{},length{},cursor{},bins{};
     Mode mode=empty;
     unsigned latency{},remaining{};
+    std::size_t activeRevision{};
     int bars{},targetFrames{},leadFrames{};
     double loopBpm{};
     bool running{},taking{},recordError{},settled=true;
@@ -208,6 +214,7 @@ struct Transport::Impl : State {
     const double rate;
     const bool offline;
     Session* session=nullptr;
+    float targetGain=1, initialLevel=1;
     Levels levels;
     unsigned captureLatency{}; // control thread only
     double phase=0;
@@ -241,6 +248,7 @@ struct Transport::Impl : State {
     }
     void service() noexcept {
         settled=!session || session->latencySettled();
+        if (session) activeRevision=session->activeRevision();
         if (taking && take->failed.load()) failRecording();
         if (auto* cmd=pending.exchange(nullptr)) cmd->apply();
     }
@@ -268,7 +276,7 @@ struct Transport::Impl : State {
         return task.snapshot;
     }
 
-    State request(const var& msg) {
+    State request(const var& msg,const var& patch,int block,var& snapshot) {
         auto state=send([]{});
         if (msg["op"]=="meters") return state;
         const auto action=msg["action"].toString();
@@ -290,14 +298,20 @@ struct Transport::Impl : State {
         }
         if (action=="record") {
             check(!take,"Already recording");
-            check(state.settled,"Rig is switching. Start recording once the new rig is active.");
-            auto a=path(msg["dryPath"]),b=path(msg["wetPath"]);
-            check(a!=b && !a.exists() && !b.exists(),"Expected two new recording files");
-            auto next=std::make_unique<Take>(a,b,rate);
+            check(state.settled && (!session || state.activeRevision==session->submittedRevision()),
+                  "Rig is switching. Start recording once the new rig is active.");
+            const auto a=path(msg["dryPath"]);
+            const bool paired=msg.hasProperty("wetPath");
+            const auto b=paired ? path(msg["wetPath"]) : File{};
+            check(!a.exists() && (!paired || (a!=b && !b.exists())),"Expected new recording files");
+            auto plan=paired ? nullptr : std::make_unique<Automation>(patch,block,state.activeRevision);
+            auto next=std::make_unique<Take>(a,b,rate,std::move(plan));
             auto recordingState=send([&]{
                 take.swap(next);
                 taking=true;
-                latency=take->skip=session ? unsigned(session->graph().latencySamples()) : 0;
+                latency=session ? unsigned(session->graph().latencySamples()) : 0;
+                if (take->automation) take->automation->begin(targetGain,initialLevel);
+                else take->skip=latency;
                 remaining=0;
                 recordError=false;
                 written=bins=0;
@@ -305,6 +319,7 @@ struct Transport::Impl : State {
                 start=position;
             });
             captureLatency=recordingState.latency;
+            if (take->automation) snapshot=take->automation->snapshot(false);
             return recordingState;
         }
         if (action=="finish") {
@@ -314,7 +329,7 @@ struct Transport::Impl : State {
             // fixed graph delay, never append reverb or future dry input.
             state=send([&]{
                 taking=false;
-                if (!recordError && written) remaining=latency;
+                if (!recordError && written && take->right) remaining=latency;
                 if (!remaining) { take.swap(completed); recordError=false; }
             });
             if (!completed && offline) {
@@ -338,6 +353,7 @@ struct Transport::Impl : State {
             if (!completed->finish()) {
                 throw std::runtime_error(recordFailure);
             }
+            if (completed->automation) snapshot=completed->automation->snapshot(true);
             return state;
         }
         if (action=="loop") {
@@ -499,12 +515,27 @@ bool Transport::allowsLatency(std::size_t samples) const noexcept {
 }
 Transport::Levels Transport::levels() const noexcept { return impl->levels; }
 Transport::~Transport()=default;
-juce::var Transport::request(const juce::var& msg) { return impl->request(msg).json(impl->rate); }
+juce::var Transport::request(const juce::var& msg,const juce::var& patch,int block,float gain) {
+    if (impl->offline) impl->initialLevel=impl->targetGain=gain;
+    juce::var snapshot;
+    auto reply=impl->request(msg,patch,block,snapshot).json(impl->rate);
+    if (snapshot.isObject()) reply.getDynamicObject()->setProperty("snapshot",snapshot);
+    return reply;
+}
+void Transport::stagePatch(const juce::var& patch) {
+    if (impl->take && impl->take->automation) impl->take->automation->stage(patch);
+}
 
 float Transport::render(std::span<const float> dry,std::span<const float> wet,
-                       std::span<const float> gains,float* const* out,int channels,int offset) noexcept {
+                       std::span<const float> gains,float* const* out,int channels,int offset,
+                       float inputGain,float initialLevel) noexcept {
     auto& s=*impl;
+    s.targetGain=inputGain;
+    s.initialLevel=initialLevel;
     s.service();
+    if (s.taking && s.take->automation &&
+        !s.take->automation->observe(s.written,s.session ? s.session->activeRevision() : 0,inputGain))
+        s.failRecording();
     s.levels={};
     float peak=0;
     for (int i=0;i<int(dry.size());++i) {

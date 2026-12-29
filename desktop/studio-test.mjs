@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, readdir, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -18,6 +18,7 @@ import {
   recording,
   mix,
   key,
+  hydrate,
   renderTrack,
   clipWarning,
   samplePeak,
@@ -70,10 +71,13 @@ test('Trim and split preserve source offsets and fades. Punch retains prior take
 test('Native drive, printed WAV and dry reamp survive a Studio project round trip', async (ctx) => {
   const dir = await mkdtemp(join(tmpdir(), 'phrase-studio-'))
   ctx.after(() => rm(dir, { recursive: true, force: true }))
-  const media = createMedia(join(dir, 'profile'))
   const exe =
     process.env.PHRASE_STUDIO_ENGINE ??
     fileURLToPath(new URL('../build/phrase_live', import.meta.url))
+  const root = join(dir, 'profile')
+  const open = () =>
+    createMedia(root, undefined, (options) => reamp(exe, dir, options))
+  const media = open()
   const rate = 48000,
     samples = Float32Array.from(
       { length: 8193 },
@@ -111,6 +115,14 @@ test('Native drive, printed WAV and dry reamp survive a Studio project round tri
     [key(d, asset.id), dry],
   ])
   const before = mix(p, pool)
+  const files = () =>
+    readdir(join(root, 'Media')).then((names) =>
+      names.filter((n) => n.endsWith('.wav')).sort(),
+    )
+  const sources = await files()
+  assert.equal(sources.length, 2)
+  const original = await media.saveAsset({ asset: recording(p, 'Original') })
+  assert.deepEqual(await files(), sources)
   d.rig = { name: 'Drive', patch }
   d.mute = false
   w.mute = true
@@ -124,11 +136,17 @@ test('Native drive, printed WAV and dry reamp survive a Studio project round tri
   assert.deepEqual(audio, before)
   p.bpm = 107
   const saved = await media.saveAsset({
-    asset: recording(p, 'Mix', audio),
-    audio: { mix: audio },
+    asset: recording(p, 'Mix'),
   })
   assert.equal(saved.bpm, 107)
-  const reopened = createMedia(join(dir, 'profile'))
+  assert.notEqual(saved.id, original.id)
+  assert.deepEqual(await files(), sources)
+  const reopened = open()
+  assert.deepEqual(await reopened.readAudio({ id: original.id }), before)
+  assert.deepEqual(
+    await reopened.readAudio({ id: asset.id, track: 'wet' }),
+    printed,
+  )
   const project = (await reopened.library({ action: 'list' })).find(
     (x) => x.id === saved.id,
   ).data.project
@@ -137,6 +155,7 @@ test('Native drive, printed WAV and dry reamp survive a Studio project round tri
     mix(project, pool),
   )
   assert.deepEqual((await read('dry')).channels[0], samples)
+  assert.deepEqual(await files(), sources)
 })
 
 test('Jam repeat extends through a partial final pass and paused backing stays muted', () => {
@@ -299,4 +318,37 @@ test('Mix reports the peak before clamping and never normalises the remaining au
     Math.fround(-0.6),
   )
   assert.equal(clipWarning(peak), '')
+})
+
+test('Hydration reuses one dry source for edits, split clips and multiple rigs', async () => {
+  const source = { rate: 48000, channels: [new Float32Array(48000).fill(0.25)] }
+  const p = empty(),
+    t = p.tracks[0],
+    pool = new Map()
+  t.takes = [
+    [clip('shared', 0, 0.5), clip('shared', 0.5, 0.5)],
+    [clip('other', 0, 1)],
+  ]
+  const reads = [],
+    renders = []
+  const read = async (id, kind) => {
+    reads.push([id, kind])
+    return source
+  }
+  const render = async (patch, samples, rate) => {
+    assert.equal(samples, source.channels[0])
+    assert.equal(rate, source.rate)
+    renders.push(patch)
+    return samples.map((x) => x * patch.factor)
+  }
+  for (const factor of [2, 3, 2]) {
+    t.rig = { name: 'Variant', patch: { factor } }
+    await hydrate(pool, t, read, render, 0)
+    assert.equal(pool.get(key(t, 'shared')).channels[0][0], 0.25 * factor)
+  }
+  assert.deepEqual(reads, [['shared', 'dry']])
+  assert.deepEqual(renders, [{ factor: 2 }, { factor: 3 }])
+  assert.equal(source.channels[0][0], 0.25)
+  t.takes[0][0].length = 2
+  await assert.rejects(hydrate(pool, t, read, render, 0), /bounds/)
 })

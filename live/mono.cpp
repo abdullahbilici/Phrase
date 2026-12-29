@@ -5,6 +5,8 @@
 #include <juce_audio_formats/juce_audio_formats.h>
 #include <juce_dsp/juce_dsp.h>
 #include <iostream>
+#include <map>
+#include <juce_cryptography/juce_cryptography.h>
 
 namespace phrase {
 namespace {
@@ -148,17 +150,22 @@ Model cabinet(std::string id, std::string name, std::unique_ptr<juce::InputStrea
             [ir]{ return std::make_unique<CabinetIR>(*ir); }};
 }
 
+std::map<std::string,std::string> hashes;
+
 void loadModel(Catalog& models, const juce::File& file, const std::string& id, const std::string& name) {
     try {
         if (!file.existsAsFile() || file.getSize() > 16*1024*1024)
             throw std::invalid_argument("Missing or oversized model");
+        juce::MemoryBlock data;
+        if (!file.loadFileAsData(data) || !data.getSize()) throw std::invalid_argument("Unreadable model");
         if (file.hasFileExtension("nam")) {
-            auto m = capture(id, name, Json::parse(file.loadFileAsString().toStdString()));
+            auto m = capture(id, name, Json::parse(data.toString().toStdString()));
             m.create();
             models.push_back(std::move(m));
         } else {
-            models.push_back(cabinet(id, name, file.createInputStream()));
+            models.push_back(cabinet(id, name, std::make_unique<juce::MemoryInputStream>(data,false)));
         }
+        hashes.try_emplace(id, juce::SHA256(data).toHexString().toStdString());
     } catch (const std::exception& e) {
         std::cerr << "Skipping " << file.getFileName() << ": " << e.what() << '\n';
     }
@@ -198,7 +205,13 @@ void loadBundled(Catalog& models, const juce::File& folder) {
 }
 }
 
+std::string modelHash(const std::string& id) {
+    const auto it=hashes.find(id);
+    return it==hashes.end() ? std::string{} : it->second;
+}
+
 void installMonoModels(const std::string& directory) {
+    hashes.clear();
     Catalog models;
     loadBundled(models, juce::File::getSpecialLocation(juce::File::currentExecutableFile)
                             .getSiblingFile("Models"));

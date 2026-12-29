@@ -890,3 +890,228 @@ test('Jam backing loads only the selected section and removes its temporary WAV'
     2,
   )
 })
+
+const snap = (gain = 0) => ({
+  patch: { version: 1, nodes: [], output: 'input' },
+  inputGain: gain,
+  block: 64,
+  events: [],
+  modelHashes: {},
+  initialLevel: 10 ** (gain / 20),
+})
+async function recordDry(media, offset, values, snapshot, interrupted = false) {
+  const request = async (cmd) => {
+    if (cmd.op === 'meters') return { rate: 48000 }
+    if (cmd.action === 'record') {
+      assert.equal(cmd.wetPath, undefined)
+      await writeFile(
+        cmd.dryPath,
+        await encodeWav({ rate: 48000, channels: [Float32Array.from(values)] }),
+      )
+      return {
+        transport: {
+          snapshot: { ...snapshot, events: [] },
+          recordStart: 0,
+          bpm: 120,
+        },
+      }
+    }
+    return { transport: { snapshot, recordSeconds: values.length / 48000 } }
+  }
+  await media.transport(jamCommand(offset / 48000), request)
+  if (!interrupted)
+    return (await media.transport({ action: 'finish' }, request)).take
+}
+const applyTestGain = async ({ inputGain, events, samples }) =>
+  Float32Array.from(samples, (v, i) => {
+    for (const e of events)
+      if (e.frame <= i && e.inputGain !== undefined) inputGain = e.inputGain
+    return v * 10 ** (inputGain / 20)
+  })
+test('Dry punch preserves outer automation, interrupted pass and private legacy audio', async (t) => {
+  const { root, dir, ...legacy } = await setup(t)
+  await pass(legacy, 0, [1, 2, 3, 4, 5, 6, 7, 8])
+  const reopen = () => createMedia(root, undefined, applyTestGain)
+  const media = reopen()
+  const s = snap()
+  s.events = [
+    { frame: 2, inputGain: -20 },
+    { frame: 4, inputGain: 0 },
+  ]
+  const draft = await recordDry(media, 1, [8, 7, 6, 5, 4, 3], s)
+  assert.deepEqual(
+    (await media.readAudio(draft)).channels[0],
+    Float32Array.of(-1, 8, 7, 0.6, 0.5, 4, 3, -8),
+  )
+  await recordDry(media, 2, [9, 9], snap(), true)
+  const recovered = reopen()
+  const item = await draftOf(recovered)
+  assert.ok(item.data.recovered)
+  assert.deepEqual(
+    (await recovered.readAudio(item)).channels[0],
+    Float32Array.of(-1, 8, 9, 9, 0.5, 4, 3, -8),
+  )
+  const next = await recordDry(recovered, 0, [1, 2, 3, 4, 5, 6, 7, 8], snap())
+  assert.deepEqual(
+    (await recovered.readAudio(next)).channels[0],
+    Float32Array.of(1, 2, 3, 4, 5, 6, 7, 8),
+  )
+  assert.equal((await readdir(dir)).filter((n) => n.endsWith('.wav')).length, 1)
+  await recovered.library({ action: 'jamDiscard' })
+  assert.equal((await readdir(dir)).filter((n) => n.endsWith('.wav')).length, 0)
+})
+
+test('A single dry WAV renders wet and two Studio projects after restart without persisting mixes', async (t) => {
+  const { root, dir } = await setup(t)
+  const { empty, capture, recording } = await import('./studio-audio.ts')
+  const reopen = () => createMedia(root, undefined, applyTestGain)
+  const media = reopen()
+  const take = await recordDry(media, 0, [0.125, 0.125, 0.125, 0.125], {
+    ...snap(),
+    events: [{ frame: 2, inputGain: -20 }],
+  })
+  assert.deepEqual(take.tracks, ['dry', 'wet'])
+  assert.equal(take.hasRig, true)
+  const saved = await media.library({
+    action: 'jamSave',
+    name: 'One pass',
+    folder: '',
+  })
+  assert.deepEqual(
+    (await reopen().readAudio(saved)).channels[0],
+    Float32Array.of(0.125, 0.125, 0.0125, 0.0125),
+  )
+  const p = empty()
+  capture(p, saved.id, 0, 4 / 48000)
+  const first = await media.saveAsset({ asset: recording(p, 'First') })
+  p.master = 40
+  const second = await media.saveAsset({ asset: recording(p, 'Second') })
+  const a = await reopen().readAudio(first),
+    b = await reopen().readAudio(second)
+  assert.ok(a.channels[0][0] > 0)
+  assert.equal(a.channels[0][0], b.channels[0][0] * 2)
+  await media.transport({ action: 'load', id: second.id }, async (cmd) => {
+    assert.deepEqual(await decodeWav(await readFile(cmd.path)), b)
+    return { transport: {} }
+  })
+  const db = JSON.parse(await readFile(join(dir, 'library.json')))
+  assert.deepEqual(Object.keys(db.assets[0].files), ['dry'])
+  assert.equal(db.assets[0].regions[0].snapshot.events[0].frame, 2)
+  assert.deepEqual(
+    (await readdir(dir)).filter((n) => n.endsWith('.wav')),
+    [db.assets[0].files.dry + '.wav'],
+  )
+})
+
+test('Large automation survives catalog failure, retry and save without enlarging the library', async (t) => {
+  const { root, dir } = await setup(t)
+  const open = () => createMedia(root, undefined, applyTestGain)
+  const media = open()
+  const first = await recordDry(media, 0, [1, 2, 3], snap())
+  const index = join(dir, 'library.json')
+  const s = snap()
+  s.events = Array.from({ length: 3000 }, (_, frame) => ({
+    frame,
+    inputGain: -20,
+  }))
+  await media.transport(jamCommand(first.duration), async (cmd) => {
+    if (cmd.op === 'meters') return { rate: 48000 }
+    await writeFile(
+      cmd.dryPath,
+      await encodeWav({
+        rate: 48000,
+        channels: [new Float32Array(3000).fill(1)],
+      }),
+    )
+    return { transport: { snapshot: snap(), recordStart: 0 } }
+  })
+  await rename(index, index + '.bak')
+  await mkdir(index)
+  await assert.rejects(
+    media.close(async () => ({
+      transport: { snapshot: s, recordSeconds: 3000 / 48000 },
+    })),
+  )
+  await rm(index, { recursive: true })
+  await rename(index + '.bak', index)
+  assert.ok((await readFile(join(dir, 'finished.json'))).length > 65536)
+  const recovered = open()
+  const draft = await draftOf(recovered)
+  assert.equal(draft.duration, 3003 / 48000)
+  assert.deepEqual(await draftOf(recovered), draft)
+  const saved = await recovered.library({ action: 'jamSave', name: 'Saved' })
+  const files = await readdir(dir)
+  assert.equal(files.filter((n) => n.startsWith('automation-')).length, 1)
+  assert.equal(files.filter((n) => n.endsWith('.wav')).length, 1)
+  assert.ok((await readFile(index)).length < 65536)
+  const wet = await open().readAudio(saved)
+  assert.deepEqual(
+    wet.channels[0].slice(0, 5),
+    Float32Array.of(1, 2, 3, 0.1, 0.1),
+  )
+})
+
+test('Native offline take keeps frame automation and dry only through a project reopen', async (t) => {
+  const { fileURLToPath } = await import('node:url')
+  const { startEngine } = await import('../bridge/host.mjs')
+  const { reamp } = await import('./reamp.mjs')
+  const { empty, capture, recording } = await import('./studio-audio.ts')
+  const { root, dir } = await setup(t)
+  const exe =
+    process.env.PHRASE_STUDIO_ENGINE ??
+    fileURLToPath(new URL('../build/phrase_live', import.meta.url))
+  const open = () =>
+    createMedia(root, undefined, (options) => reamp(exe, root, options))
+  const media = open()
+  const host = startEngine(exe, [
+    '--offline',
+    '--rate',
+    '48000',
+    '--block',
+    '64',
+  ])
+  const request = async (cmd) => {
+    const result = await host.request(cmd)
+    assert.equal(result.ok, true, result.error)
+    return result
+  }
+  try {
+    await request({ op: 'preset', name: 'clean' })
+    await media.transport(jamCommand(0), request)
+    await request({ op: 'monitor', inputGain: -12 })
+    await request({ op: 'preset', name: 'rhythm' })
+    await request({ op: 'meters' })
+    await media.transport({ action: 'finish' }, request)
+  } finally {
+    await host.close()
+  }
+  const item = await media.library({ action: 'jamSave', name: 'Native test' })
+  const db = JSON.parse(await readFile(join(dir, 'library.json')))
+  const s = db.assets[0].regions[0].snapshot
+  assert.equal(s.block, 64)
+  assert.ok(s.events.some((e) => Math.abs(e.inputGain + 12) < 0.01))
+  assert.ok(s.events.some((e) => e.patch))
+  const wet = await open().readAudio(item)
+  assert.equal(wet.channels[0].length, item.duration * 48000)
+  const p = empty()
+  capture(p, item.id, 0, item.duration)
+  for (const master of [40, 80]) {
+    p.master = master
+    const asset = await media.saveAsset({
+      asset: recording(p, 'Mix ' + master),
+    })
+    const mix = await open().readAudio(asset)
+    assert.equal(mix.channels.length, 2)
+    assert.equal(mix.channels[0].length, wet.channels[0].length)
+  }
+  assert.equal((await readdir(dir)).filter((n) => n.endsWith('.wav')).length, 1)
+  const samples = new Float32Array(8192).fill(0.25)
+  const signal = await recordDry(media, 0, samples, {
+    ...snap(),
+    events: [{ frame: 2048, inputGain: -20 }],
+  })
+  const output = (await open().readAudio(signal)).channels[0]
+  assert.equal(output[2047], 0.25)
+  assert.ok(output[2048] < 0.25 && output[2048] > 0.24)
+  assert.ok(Math.abs(output[8191] - 0.025) < 0.00001)
+})

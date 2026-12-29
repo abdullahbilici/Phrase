@@ -37,6 +37,7 @@ public:
 
 private:
     friend class Session;
+    std::size_t revision{};
     bool sameLayout(const Rig&) const noexcept;
     void retarget(Rig&, std::size_t samples) noexcept;
     enum class Kind { source, effect, splitter, mixer };

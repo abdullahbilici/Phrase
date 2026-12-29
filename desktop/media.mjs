@@ -1,7 +1,16 @@
+import { crop, renderRegions, renderProject } from './media-recipe.mjs'
 import { mergeDraft } from './media-draft.mjs'
 import { randomUUID } from 'node:crypto'
 import { constants } from 'node:fs'
-import { realpath, open, mkdir, lstat, rename, unlink } from 'node:fs/promises'
+import {
+  readdir,
+  realpath,
+  open,
+  mkdir,
+  lstat,
+  rename,
+  unlink,
+} from 'node:fs/promises'
 import { sep, join, parse } from 'node:path'
 import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
@@ -15,6 +24,8 @@ import {
 } from './media-wav.mjs'
 
 const sectionSeconds = 600
+const snapshotLimit = 16 * 1024 ** 2
+const timelineLimit = 128 * 1024 ** 2
 const catalogLimit = 32 * 1024 ** 2
 const tracks = ['original', 'dry', 'wet', 'mix']
 const kinds = ['backing', 'recording', 'exercise', 'loop']
@@ -97,8 +108,9 @@ function serial() {
     return result
   }
 }
-function view({ files, range, ...asset }) {
-  return { ...asset, tracks: Object.keys(files) }
+function view({ files, range, regions, ...asset }) {
+  if (regions) return { ...asset, tracks: ['dry', 'wet'], hasRig: true }
+  return { ...asset, tracks: asset.virtualMix ? ['mix'] : Object.keys(files) }
 }
 function folder(db, id = '') {
   check(id === '' || db.folders.some((f) => f.id === id), 'Folder not found')
@@ -134,6 +146,7 @@ function select(files) {
 export function createMedia(
   root,
   dialogs = async () => (await import('electron')).dialog,
+  reamp,
 ) {
   const dir = join(root, 'Media'),
     index = join(dir, 'library.json')
@@ -174,6 +187,33 @@ export function createMedia(
     )
     return db
   }
+  // Large automation logs have independent, immutable sidecars. The old
+  // journal, draft and backing files stay valid until the index is durable.
+  function timelinePath(token) {
+    check(
+      typeof token === 'string' && uuid.test(token),
+      'Invalid recording metadata',
+    )
+    return join(dir, 'automation-' + token + '.json')
+  }
+  async function getRegions(entry) {
+    if (typeof entry.regions !== 'string') return entry.regions
+    const regions = JSON.parse(
+      (await regular(timelinePath(entry.regions), timelineLimit)).toString(),
+    )
+    check(Array.isArray(regions), 'Invalid recording metadata')
+    return regions
+  }
+  async function retireDraft(db, obsolete) {
+    if (typeof db.draft?.regions !== 'string') return
+    const token = db.draft.regions
+    check(
+      !db.assets.some((item) => item.regions === token),
+      'Recording metadata still in use',
+    )
+    db.draft.regions = await getRegions(db.draft)
+    obsolete.push(timelinePath(token))
+  }
   const unchanged = Symbol()
   // Publish audio before its references. Readers always see a complete revision.
   function update(change) {
@@ -185,6 +225,20 @@ export function createMedia(
       try {
         result = await change(db, created, obsolete)
         if (result === unchanged) return
+        for (const item of [...db.assets, db.draft]) {
+          if (!Array.isArray(item?.regions)) continue
+          const metadata = Buffer.from(JSON.stringify(item.regions))
+          if (metadata.length <= 65536) continue
+          check(
+            metadata.length <= timelineLimit,
+            'Recording metadata too large',
+          )
+          const token = randomUUID(),
+            file = timelinePath(token)
+          await atomic(file, metadata)
+          created.push(file)
+          item.regions = token
+        }
         const bytes = Buffer.from(JSON.stringify(db))
         check(bytes.length <= catalogLimit, 'Library metadata is too large')
         await atomic(index, bytes)
@@ -199,11 +253,27 @@ export function createMedia(
 
   // Commit the flag and its entries together. An empty or renamed folder
   // must not cause removed or edited exercises to be installed again.
-  function seedExercises(items) {
+  async function seedExercises(items) {
+    // Only our session's reserved staging names can survive a crash. The
+    // desktop singleton calls this before starting playback.
+    await ensure()
+    for (const name of await readdir(dir)) {
+      const [prefix, token, extension, temp, ...rest] = name.split('.')
+      if (
+        !prefix &&
+        token?.startsWith('backing-') &&
+        uuid.test(token.slice(8)) &&
+        extension === 'wav' &&
+        (temp === undefined || uuid.test(temp)) &&
+        !rest.length
+      )
+        await unlink(join(dir, name)).catch(() => {})
+    }
     return update(async (db) => {
       if (db.starterExercisesInstalled) return unchanged
       const file = new URL('./exercises.json', import.meta.url)
-      const lessons = items ?? JSON.parse((await regular(file, catalogLimit)).toString())
+      const lessons =
+        items ?? JSON.parse((await regular(file, catalogLimit)).toString())
       for (const data of lessons) {
         const name = label(data.piece.title)
         if (
@@ -254,6 +324,10 @@ export function createMedia(
       }
       const prev = id === undefined ? undefined : find(db, id)
       check(!prev || prev.kind === kind, 'Cannot change asset type')
+      check(
+        !prev?.regions && !prev?.virtualMix,
+        'Save the edited project under a new name',
+      )
       const entry = prev ?? { id: randomUUID(), kind, files: {} }
       entry.name = label(name)
       if (bpm !== undefined) {
@@ -263,6 +337,37 @@ export function createMedia(
       if (data !== undefined) entry.data = JSON.parse(JSON.stringify(data))
       const location = folder(db, asset.folder ?? entry.folder)
       db.locations[entry.id] = entry.folder = location
+      if (
+        kind === 'recording' &&
+        data?.project?.tracks &&
+        !prev &&
+        !audio.dry &&
+        !audio.wet
+      ) {
+        const p = data.project
+        check(
+          p.version === 1 &&
+            Number.isSafeInteger(p.take) &&
+            Array.isArray(p.tracks),
+        )
+        for (const t of p.tracks)
+          for (const take of t.takes)
+            for (const clip of take) {
+              const source = find(db, clip.id)
+              check(source.kind !== 'exercise', 'Invalid project source')
+            }
+        check(
+          Number.isFinite(asset.duration) && asset.duration > 0,
+          'Missing project duration',
+        )
+        entry.virtualMix = true
+        entry.duration = asset.duration
+        if (audio.mix) Object.assign(entry, await summary(audio.mix))
+        else if (Array.isArray(asset.peaks))
+          entry.peaks = asset.peaks.slice(0, 1024)
+        db.assets.push(entry)
+        return view(entry)
+      }
       for (const [key, input] of Object.entries(audio)) {
         check(
           kind === 'backing' || kind === 'loop'
@@ -289,24 +394,55 @@ export function createMedia(
     })
   }
 
-  async function readAudio({ id, track }) {
-    const bytes = await lock(async () => {
+  async function readAudio({ id, track }, chain = []) {
+    check(!chain.includes(id) && chain.length < 32, 'Invalid project recursion')
+    const entry = await lock(async () => {
       const db = await catalog()
-      const { files, range } =
-        db.draft && db.draft.id === id ? db.draft : find(db, id)
-      const key = track ?? select(files)
+      const item = db.draft?.id === id && db.draft ? db.draft : find(db, id)
+      const { files, range } = item
+      const key =
+        track ??
+        (item.virtualMix ? 'mix' : item.regions ? 'wet' : select(files))
+      if (item.virtualMix && key === 'mix')
+        return { project: item.data.project }
+      if (item.regions && key === 'wet') {
+        const regions = await getRegions(item)
+        const dry = await withTrack(files.dry, false, (h) =>
+          takeRange(h, range),
+        )
+        const legacy = new Map()
+        for (const part of regions)
+          if (part.legacyOffset !== undefined) {
+            const audio = await withTrack(files.legacy, false, (h) =>
+              takeRange(h, { start: part.legacyOffset, count: part.count }),
+            )
+            check(audio.rate === dry.rate, 'Legacy sample rate changed')
+            legacy.set(part.legacyOffset, audio.channels[0])
+          }
+        return { regions, dry, legacy }
+      }
       check(
         tracks.includes(key) && Object.hasOwn(files, key),
         'Track not found',
       )
-      if (range && (key === 'dry' || key === 'wet')) {
-        return withTrack(files[key], false, (handle) =>
-          takeRange(handle, range),
-        )
-      }
+      if (range && (key === 'dry' || key === 'wet'))
+        return withTrack(files[key], false, (h) => takeRange(h, range))
       return regular(path(files[key]), maxBytes)
     })
-    return Buffer.isBuffer(bytes) ? decodeWav(bytes) : bytes
+    if (entry.project)
+      return renderProject(
+        entry.project,
+        (source, track) => readAudio({ id: source, track }, [...chain, id]),
+        reamp,
+      )
+    if (entry.regions)
+      return renderRegions(
+        entry.regions,
+        entry.dry,
+        (offset) => entry.legacy.get(offset),
+        reamp,
+      )
+    return Buffer.isBuffer(entry) ? decodeWav(entry) : entry
   }
 
   async function importBacking(destination) {
@@ -393,10 +529,11 @@ export function createMedia(
           return draft ? view(draft) : null
         }
         return update(async (db, created, obsolete) => {
+          await retireDraft(db, obsolete)
           const { draft } = db
           if (action === 'jamDiscard') {
             if (!draft) return
-            for (const key of [draft.files.dry, draft.files.wet]) {
+            for (const key of Object.values(draft.files)) {
               check(
                 !db.assets.some((item) =>
                   Object.values(item.files).includes(key),
@@ -483,9 +620,12 @@ export function createMedia(
   async function sections(db, entry, interrupted = false) {
     check(uuid.test(entry.id) && entry.kind === 'recording')
     const { dry, wet } = entry.files
-    check(dry !== wet)
+    check(dry !== wet && (wet || entry.regions || entry.snapshot))
     const raw = await withTrack(dry, true, (h) => inspectTake(h, interrupted))
-    return withTrack(wet, true, async (handle) => {
+    const { snapshot, ...base } = entry
+    const regions =
+      entry.regions ?? (snapshot && [{ start: 0, count: raw.n, snapshot }])
+    return withTrack(wet ?? dry, true, async (handle) => {
       const processed = await inspectTake(handle, interrupted)
       check(
         raw.rate === processed.rate && (interrupted || raw.n === processed.n),
@@ -523,7 +663,8 @@ export function createMedia(
           data.sourceOffset = start / rate
         }
         result.push({
-          ...entry,
+          ...base,
+          ...(regions ? { regions: crop(regions, start, count, rate) } : {}),
           id: start ? randomUUID() : entry.id,
           data,
           name,
@@ -548,6 +689,10 @@ export function createMedia(
     const take = await update(async (db, created, obsolete) => {
       const existing = db.assets.find((a) => a.id === entry.id)
       if (existing) return view(existing)
+      check(
+        entry.files.wet || entry.snapshot?.patch,
+        'Missing recording snapshot',
+      )
       if (entry.jam) {
         if (db.draft?.id === entry.id) return view(db.draft)
         check(uuid.test(entry.id) && entry.kind === 'recording')
@@ -562,6 +707,7 @@ export function createMedia(
           ),
           'Draft audio is still in use',
         )
+        await retireDraft(db, obsolete)
         db.draft = await mergeDraft({
           entry,
           previous: db.draft,
@@ -615,7 +761,7 @@ export function createMedia(
     await ensure()
     let bytes
     try {
-      bytes = await regular(pending, 65536)
+      bytes = await regular(pending, snapshotLimit + 65536)
     } catch (error) {
       if (error.code === 'ENOENT') return
       throw error
@@ -641,7 +787,7 @@ export function createMedia(
       // Retain both raw inputs for recovery. Disk errors remain retryable.
       if (
         error.code === 'ENOENT' ||
-        /Invalid or unsupported WAV|Recording tracks do not match|Jam sample rate changed|Jam draft has changed|Invalid Jam offset/.test(
+        /Invalid or unsupported WAV|Missing recording snapshot|Recording tracks do not match|Jam sample rate changed|Jam draft has changed|Invalid Jam offset/.test(
           error.message,
         )
       ) {
@@ -669,20 +815,31 @@ export function createMedia(
         }
         throw error
       }
-      active.finished = result.transport
+      const { snapshot, ...state } = result.transport
+      if (snapshot) active.entry.snapshot = snapshot
+      active.finished = state
       if (result.transport.recordSeconds === 0) {
         const { files, jam } = active.entry
         active = null
         await unlink(pending).catch(() => {})
-        for (const key of [files.dry, files.wet])
+        for (const key of Object.values(files))
           await unlink(path(key)).catch(() => {})
         const draft = jam && (await catalog()).draft
-        return { transport: result.transport, take: draft ? view(draft) : null }
+        return { transport: state, take: draft ? view(draft) : null }
       }
     }
     const transport = active.finished
+    check(
+      active.entry.files.wet || active.entry.snapshot?.patch,
+      'Missing recording snapshot',
+    )
     await ensure()
-    await atomic(pending, JSON.stringify(active.entry))
+    const journal = Buffer.from(JSON.stringify(active.entry))
+    check(
+      journal.length <= snapshotLimit + 65536,
+      'Recording metadata too large',
+    )
+    await atomic(pending, journal)
     // The pending journal now owns retries, including after an app restart.
     const entry = active.entry
     active = null
@@ -702,16 +859,23 @@ export function createMedia(
           item.kind === 'backing' || item.kind === 'recording',
           'Expected a backing track or recording',
         )
-        const source = select(item.files)
+        const source = item.virtualMix
+          ? 'mix'
+          : item.regions
+            ? 'wet'
+            : select(item.files)
         // Long and recovered takes share physical files. Send only the
         // selected section. Native load has decoded the WAV before replying.
-        if (item.range && (source === 'wet' || source === 'dry')) {
+        if (
+          item.virtualMix ||
+          (item.range && (source === 'wet' || source === 'dry'))
+        ) {
           const section = await readAudio({ id: item.id, track: source })
-          const staging = path(randomUUID())
+          const staging = join(dir, '.backing-' + randomUUID() + '.wav')
           try {
             await atomic(staging, await encodeWav(section))
             const { transport } = await request({ ...cmd, path: staging })
-            backing = view(item)
+            backing = { ...view(item), ...(await summary(section)) }
             return { transport, backing, take: null }
           } finally {
             await unlink(staging).catch(() => {})
@@ -747,9 +911,13 @@ export function createMedia(
               )
           }
         }
-        const files = { dry: randomUUID(), wet: randomUUID() }
+        const files = { dry: randomUUID() }
         cmd.dryPath = path(files.dry)
-        cmd.wetPath = path(files.wet)
+        // A legacy host without offline rendering still supplies a printed track.
+        if (!reamp) {
+          files.wet = randomUUID()
+          cmd.wetPath = path(files.wet)
+        }
         const entry = {
           id: randomUUID(),
           name:
@@ -767,7 +935,8 @@ export function createMedia(
         }
         if (data.jam)
           entry.jam = { base: draft?.id ?? null, offset: data.offset }
-        const { transport } = await request(cmd)
+        const { snapshot, ...transport } = (await request(cmd)).transport
+        if (snapshot) entry.snapshot = snapshot
         entry.data.start = data.jam && !backing ? 0 : transport.recordStart
         entry.data.backingLoop = !!transport.repeat
         entry.data.backingPlaying = !!transport.playing

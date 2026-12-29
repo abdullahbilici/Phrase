@@ -15,7 +15,7 @@ target_compile_features(phrase_nam PUBLIC cxx_std_20)
 target_compile_definitions(phrase_nam PUBLIC NAM_SAMPLE_FLOAT NAM_ENABLE_A2_FAST)
 target_include_directories(phrase_nam SYSTEM PUBLIC
     "${namcore_SOURCE_DIR}" "${namcore_SOURCE_DIR}/Dependencies/nlohmann" "${nam_eigen_SOURCE_DIR}")
-target_link_libraries(phrase_live PRIVATE phrase_nam juce::juce_dsp)
+target_link_libraries(phrase_live PRIVATE phrase_nam juce::juce_dsp juce::juce_cryptography)
 target_sources(phrase_live PRIVATE live/mono.cpp)
 # Ship regular model files alongside the host, also for multi-config builds.
 # Recheck on every build so a missing file is restored without a relink.

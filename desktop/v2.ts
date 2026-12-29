@@ -53,6 +53,7 @@ export type Asset = {
   peaks?: number[]
   data?: any
   tracks?: string[]
+  hasRig?: boolean
 }
 
 export type Audio = { rate: number; channels: Float32Array[] }

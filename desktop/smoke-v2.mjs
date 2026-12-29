@@ -438,12 +438,16 @@ export async function checkStudio(page, ids) {
   assert.equal(await clips.count(), 2)
   await studio.getByRole('button', { name: 'Mute Backing' }).click()
   await studio.getByLabel('Recording name').fill('Studio pass')
-  await studio.getByTitle('Save as a new recording in Library').click()
+  await studio
+    .getByTitle('Save project and reuse the original recordings')
+    .click()
   await page.locator('.lib-path').getByText('Edits').waitFor()
   await page.getByRole('button', { name: 'Choose folder' }).click()
-  await studio.getByText(/Saved a new mix/).waitFor()
+  await studio.getByText(/Saved project in Library/).waitFor()
   await checkMix(page, ids)
-  console.log('Studio clip editing, Library move, favorites and mix saved')
+  console.log(
+    'Studio clip editing, Library move, favorites and reference-only project saved',
+  )
 }
 
 export async function checkMix(page, ids) {
@@ -839,7 +843,17 @@ async function installJamWriter(app) {
     const require = process.getBuiltinModule('module').createRequire(source)
     const { writeFile } = require('node:fs/promises')
     const { encodeWav } = require('./media-wav.mjs')
-    const media = require('./media.mjs').createMedia(app.getPath('userData'))
+    const { join } = require('node:path')
+    const { reamp } = require('./reamp.mjs')
+    const root = app.getPath('userData')
+    const exe = app.isPackaged
+      ? join(process.resourcesPath, 'phrase_live')
+      : join(app.getAppPath(), '../../build/phrase_live')
+    const media = require('./media.mjs').createMedia(
+      root,
+      undefined,
+      (options) => reamp(exe, join(root, 'Models'), options),
+    )
     const rate = 48000
     const transport = (globalThis.jamTransport = {
       position: 0,
@@ -868,16 +882,30 @@ async function installJamWriter(app) {
         case 'record': {
           pass++
           const seconds = pass === 1 ? 4 : 0.5
-          for (const [path, sign] of [
-            [cmd.dryPath, 1],
-            [cmd.wetPath, -1],
-          ]) {
-            const channels = [
-              new Float32Array(seconds * rate).fill((sign * pass) / 8),
-            ]
-            await writeFile(path, await encodeWav({ rate, channels }), {
-              flag: 'wx',
-            })
+          if (cmd.wetPath) throw Error('Expected a dry-only writer')
+          const channels = [new Float32Array(seconds * rate).fill(pass / 8)]
+          await writeFile(cmd.dryPath, await encodeWav({ rate, channels }), {
+            flag: 'wx',
+          })
+          transport.snapshot = {
+            // Distinct wet levels for the original take and the punched section.
+            patch: {
+              version: 1,
+              nodes: [
+                { id: 'silent', model: 'splitter', a: 'input', mute: true },
+                {
+                  id: 'mix',
+                  model: 'mixer',
+                  a: 'input',
+                  b: 'silent',
+                  balance: pass === 1 ? 0.5 : 0.25,
+                },
+              ],
+              output: 'mix',
+            },
+            block: 64,
+            events: [],
+            inputGain: 0,
           }
           Object.assign(transport, {
             recording: true,
@@ -932,16 +960,15 @@ async function checkPunch(page, id, offset) {
   const results = await page.evaluate(
     async ({ id, offset }) => {
       const checks = []
-      for (const [track, sign] of [
-        ['dry', 1],
-        ['wet', -1],
-      ]) {
+      for (const track of ['dry', 'wet']) {
         const { rate, channels } = await window.phrase.readAudio({ id, track })
         const start = Math.round(offset * rate)
-        const wrong = channels[0].findIndex(
-          (v, i) =>
-            v !== (sign * (i >= start && i < start + rate / 2 ? 2 : 1)) / 8,
-        )
+        const wrong = channels[0].findIndex((v, i) => {
+          const punched = i >= start && i < start + rate / 2
+          const dry = punched ? 0.25 : 0.125
+          const wet = dry * (punched ? 0.75 : 0.5)
+          return v !== (track === 'dry' ? dry : wet)
+        })
         checks.push([track, rate, channels.length, channels[0].length, wrong])
       }
       return checks
@@ -1069,6 +1096,7 @@ export async function checkJamRecording(app, page, ids) {
   const after = await library('list')
   assert.equal(after.length, before.length + 1)
   const saved = after.find((a) => a.name === 'Jam pass')
+  assert.equal(saved.hasRig, true)
   assert.equal(saved.folder, after.find((a) => a.id === ids.take).folder)
   assert.equal(await library('jamDraft'), null)
   await checkPunch(page, saved.id, offset)
@@ -1123,8 +1151,35 @@ export async function checkJamRecording(app, page, ids) {
   assert.equal(await library('jamDraft'), null)
   assert.deepEqual(await library('list'), after)
   await checkPunch(page, saved.id, offset)
+  await openFromLibrary(page, 'Recordings', 'Jam pass', 'Studio')
+  const studio = page.getByRole('region', { name: 'Studio' })
+  await studio.getByText('Wet guitar rendered from the recorded rig').waitFor()
+  // Capture only the export payload, never opening a system file picker.
+  await app.evaluate(({ ipcMain }) => {
+    ipcMain.removeHandler('exportAudio')
+    ipcMain.handle('exportAudio', (_, { audio }) => {
+      globalThis.studioOutput = {
+        rate: audio.rate,
+        lengths: audio.channels.map((ch) => ch.length),
+        samples: audio.channels.map((ch) => [ch[0], ch[84000], ch.at(-1)]),
+      }
+    })
+  })
+  await studio.getByRole('button', { name: 'Export WAV' }).click()
+  await studio
+    .getByRole('button', { name: 'Export WAV', disabled: false })
+    .waitFor()
+  const exported = await app.evaluate(() => globalThis.studioOutput)
+  assert.equal(exported.rate, 48000)
+  assert.deepEqual(exported.lengths, [192000, 192000])
+  for (const [first, punch, last] of exported.samples) {
+    assert.ok(Math.abs(first - 0.125 * 0.5 * 0.75 * 0.8) < 1e-6)
+    assert.ok(Math.abs(punch - 0.25 * 0.75 * 0.75 * 0.8) < 1e-6)
+    assert.equal(last, first)
+  }
+  assert.deepEqual(await library('list'), after)
   console.log(
-    'Jam Stop, Space, modal and text focus, punch, Save to folder and Discard OK',
+    'Jam punch, snapshot restore, Studio wet track and stereo export payload OK',
   )
   await navigate(page, 'Rig')
 }

@@ -20,7 +20,7 @@ try {
   await assert.rejects(render({ samples: Float32Array.of(NaN) }), /Invalid dry audio/)
   await assert.rejects(render({ patch: { ...patch, output: 'missing' } }), /Missing source/)
   const first = render()
-  await assert.rejects(render(), /Another recording/)
+  assert.deepEqual(await render(),original)
   assert.deepEqual(await first, original)
 
   const node = { id: 'fx', model: 'soft-overdrive', a: 'input', params: { drive: 24 } }

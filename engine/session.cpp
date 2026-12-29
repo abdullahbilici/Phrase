@@ -19,6 +19,7 @@ Session::~Session() {
 void Session::publish(Rig next) {
     if (next.limit != blend.size() || next.rate != sampleRate) throw std::invalid_argument("Audio format changed");
     auto ready = std::make_unique<Rig>(std::move(next));
+    ready->revision=++submitted;
     delete pending.exchange(ready.release());
     for (auto& slot : retired) delete slot.exchange(nullptr);
 }
@@ -38,6 +39,7 @@ std::span<const float> Session::render(std::span<const float> input) noexcept {
         if (slot < retired.size()) {
             auto* next = pending.exchange(nullptr);
             if (active->sameLayout(*next)) {
+                active->revision=next->revision;
                 active->retarget(*next, length);
                 retired[slot].store(next);
             } else {

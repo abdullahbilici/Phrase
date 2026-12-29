@@ -139,7 +139,7 @@ juce::String Bridge::request(const String& line) {
         else if (op=="monitor") monitor.configure(msg);
         else if (op=="meters" || op=="transport") {
             if (op=="meters") reply=monitor.levels(rate,block);
-            reply.getDynamicObject()->setProperty("transport",transport.request(msg));
+            reply.getDynamicObject()->setProperty("transport",transport.request(msg,current,block,monitor.inputGain.load()));
         }
         else if (op=="preview") reply=preview(current,text(msg,"id"),rate,block);
         else {
@@ -164,6 +164,7 @@ juce::String Bridge::request(const String& line) {
                 auto graph=compile(next,rate,block);
                 require(transport.allowsLatency(graph.latencySamples()),
                         "Finish recording before changing Rig latency. Previous Rig still playing.");
+                transport.stagePatch(next);
                 session.publish(std::move(graph));
                 current = next;
             }

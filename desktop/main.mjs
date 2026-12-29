@@ -34,7 +34,7 @@ const assets = join(app.getPath('userData'), 'Models')
 const engine = (args = ['--offline']) =>
   startEngine(exe, [...args, '--assets', assets])
 const profile = app.getPath('userData')
-const media = createMedia(profile)
+const media = createMedia(profile, undefined, (options) => reamp(exe, assets, options))
 const background = new Set()
 let outputReady = false
 let switching = false

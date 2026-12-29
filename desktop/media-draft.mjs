@@ -1,3 +1,4 @@
+import { punch } from './media-recipe.mjs'
 import { open } from 'node:fs/promises'
 import { randomUUID } from 'node:crypto'
 import { inspectTake, takeRange, readBlock, floatHeader } from './media-wav.mjs'
@@ -46,15 +47,17 @@ export async function mergeDraft({
   created,
   obsolete,
 }) {
-  const { jam, ...recording } = entry
+  const { jam, snapshot, ...recording } = entry
   requireAudio((previous?.id ?? null) === jam.base, 'Jam draft has changed')
   const sources = []
   const pairs = previous ? [entry, previous] : [entry]
-  const keys = pairs.flatMap((item) => [item.files.dry, item.files.wet])
+  const keys = pairs.flatMap((item) =>
+    snapshot ? [item.files.dry] : [item.files.dry, item.files.wet],
+  )
   requireAudio(new Set(keys).size === keys.length)
   async function collect(index) {
     if (index === keys.length) return merge()
-    const incoming = index < 2
+    const incoming = index < (snapshot ? 1 : 2)
     return withTrack(keys[index], incoming, async (handle) => {
       sources.push({
         handle,
@@ -64,7 +67,10 @@ export async function mergeDraft({
     })
   }
   async function merge() {
-    const [dry, wet, oldDry, oldWet] = sources
+    const dry = sources[0],
+      wet = snapshot ? dry : sources[1]
+    const oldDry = sources[snapshot ? 1 : 2],
+      oldWet = snapshot ? oldDry : sources[3]
     requireAudio(dry.rate === wet.rate && (interrupted || dry.n === wet.n))
     const rate = dry.rate,
       count = Math.min(dry.n, wet.n)
@@ -83,20 +89,30 @@ export async function mergeDraft({
     )
     const frames = Math.max(oldDry?.n ?? 0, at + count)
     const range = { start: 0, count: frames, interrupted: false }
+    const regions = snapshot && punch(previous, at, count, snapshot, rate)
     let files = entry.files,
       peaks
     if (previous || interrupted) {
-      files = { dry: randomUUID(), wet: randomUUID() }
+      files = { dry: randomUUID() }
+      if (!snapshot) files.wet = randomUUID()
+      const oldWetKey = previous?.files.legacy ?? previous?.files.wet
+      if (snapshot && oldWetKey) {
+        if (regions.some((r) => r.legacyOffset !== undefined))
+          files.legacy = oldWetKey
+        else obsolete.push(path(oldWetKey))
+      }
       for (const [key, base, punch] of [
         ['dry', oldDry, dry],
         ['wet', oldWet, wet],
       ]) {
+        if (!files[key]) continue
         const file = path(files[key])
         const output = await open(file, 'wx+', 0o600)
         created.push(file)
         try {
           await writeTrack(output, base, punch, at, count, frames, rate)
-          if (key === 'wet') peaks = await takeRange(output, range, true)
+          if (snapshot || key === 'wet')
+            peaks = await takeRange(output, range, true)
         } finally {
           await output.close()
         }
@@ -109,6 +125,7 @@ export async function mergeDraft({
     if (interrupted) data.recovered = true
     return {
       ...recording,
+      ...(regions ? { regions } : {}),
       files,
       range,
       data,

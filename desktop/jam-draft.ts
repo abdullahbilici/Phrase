@@ -101,8 +101,8 @@ export function saveDraft() {
     update({ take: null, name: '', offset: 0 })
     notice(
       archived(saved)
-        ? 'Saved ' + saved.name
-        : 'Check the recording in the library. Both tracks could not be verified.',
+        ? 'Saved ' + saved.name + (saved.hasRig ? ' · Dry + rig snapshot' : '')
+        : 'Check the recording in the library. The take could not be verified.',
     )
   })
 }

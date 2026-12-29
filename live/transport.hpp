@@ -15,9 +15,11 @@ public:
     Levels levels() const noexcept;
     ~Transport();
     // One control thread. Offline requests run between render calls.
-    juce::var request(const juce::var&);
+    juce::var request(const juce::var&, const juce::var& patch={}, int block=512, float gain=1.f);
+    void stagePatch(const juce::var&);
     // One audio thread. Gains include startup mute and per-sample smoothing.
     float render(std::span<const float> dry, std::span<const float> wet,
-                std::span<const float> gains, float* const* out, int channels, int offset) noexcept;
+                std::span<const float> gains, float* const* out, int channels, int offset,
+                float inputGain=1.f, float initialLevel=1.f) noexcept;
 };
 }

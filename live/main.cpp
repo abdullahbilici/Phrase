@@ -73,6 +73,7 @@ struct Live final : juce::AudioIODeviceCallback {
             const int n = std::min(block, count - offset);
             const auto begin = std::chrono::steady_clock::now();
             const auto inTarget=monitor.inputGain.load();
+            const float initialLevel=inLevel;
             // Keep desktop startup silent until graph adoption and its crossfade have finished.
             if (startupFrames>0 && monitor.configured.load()) startupFrames=std::max(0,startupFrames-n);
             const auto outTarget=startupFrames>0 ? 0.f : monitor.outputGain.load();
@@ -82,8 +83,8 @@ struct Live final : juce::AudioIODeviceCallback {
                 raw[i]=in[0][offset+i];
                 scaled[i]=raw[i]*inLevel;
             }
-            auto signal=std::span(scaled).first(n);
-            const auto result = rig.render(signal);
+            const auto rawInput=std::span<const float>(raw).first(n);
+            const auto result = rig.render(std::span(scaled).first(n));
 
             for (int i = 0; i < n; ++i) {
                 dry = std::max(dry, std::abs(scaled[i]));
@@ -94,10 +95,10 @@ struct Live final : juce::AudioIODeviceCallback {
             }
             float* stereo[]{mix[0].data(),mix[1].data()};
             auto* stream=monitor.stream;
-            const float peak=transport.render(std::span(raw).first(n),result,
-                std::span(gains).first(n),stream ? stereo : out,stream ? 2 : outputs,stream ? 0 : offset);
+            const float peak=transport.render(rawInput,result,
+                std::span(gains).first(n),stream ? stereo : out,stream ? 2 : outputs,stream ? 0 : offset,inTarget,initialLevel);
             if (stream) stream->push(stereo[0],stereo[1],unsigned(n));
-            monitor.capture(rig.graph(),signal,peak,
+            monitor.capture(rig.graph(),rawInput,peak,
                 std::chrono::duration<double>(std::chrono::steady_clock::now()-begin).count(),rate,transport.levels().peak,transport.levels().clippedFrames);
         }
         if (dry > inputPeak.load()) inputPeak.store(dry);
@@ -226,6 +227,28 @@ int selfTest() {
         live.audioDeviceStopped();
         sink.audioDeviceIOCallbackWithContext(nullptr,0,out,2,128,{});
         if (y!=std::array<float,128>{}) return 1;
+    }
+    // Silencing the rig below the pitch gate must not hide a played note.
+    // Compare the entire pitch history, including the input gain ramp.
+    juce::String referencePitches;
+    for (int db : {0, -40, 12}) {
+        Live live(phrase::document({}), 48000, 64);
+        live.monitor.configure(juce::JSON::parse("{\"inputGain\":" + juce::String(db) + "}"));
+        std::array<float,64> input{}, output{};
+        const float* in[]{input.data()};
+        float* out[]{output.data()};
+        for (int k=0; k<150; ++k) {
+            for (int i=0; i<64; ++i)
+                input[i]=.02f*std::sin(juce::MathConstants<double>::twoPi*440*(64*k+i)/48000.);
+            live.audioDeviceIOCallbackWithContext(in,1,out,1,64,{});
+        }
+        const auto meters=live.monitor.levels(48000,64);
+        const auto pitches=juce::JSON::toString(meters["pitches"]);
+        if (!db) referencePitches=pitches;
+        if (std::abs(double(meters["hz"])-440)>.5 || pitches!=referencePitches) return 1;
+        const double expected=.02*juce::Decibels::decibelsToGain(double(db));
+        if (std::abs(double(meters["input"])/expected-1)>.001 ||
+            std::abs(double(meters["output"])/(.15*expected)-1)>.001) return 1;
     }
     // A hot rig can be attenuated cleanly. The meter follows the actual
     // output, while rigPeak retains the untrimmed level.

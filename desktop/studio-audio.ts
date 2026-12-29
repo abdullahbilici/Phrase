@@ -106,6 +106,62 @@ export function capture(p: Project, id: string, start: number, length: number) {
 export function key(t: Track, id: string) {
   return JSON.stringify([id, t.source, t.rig?.patch])
 }
+type Read = (id: string, source?: Source) => Promise<PCM>
+type Reamp = (
+  patch: Patch,
+  samples: Float32Array,
+  rate: number,
+) => Promise<Float32Array>
+
+// The renderer and the media service use the same source keys and edits.
+// A split, punch, or alternate take can reuse audio without a second render.
+export async function load(
+  pool: Map<string, PCM>,
+  t: Track,
+  id: string,
+  readAudio: Read,
+  reamp: Reamp,
+) {
+  const k = key(t, id)
+  if (!pool.has(k)) {
+    const base = { ...t, rig: undefined }
+    const raw =
+      pool.get(key(base, id)) ??
+      (await readAudio(id, t.source === 'original' ? undefined : t.source))
+    if (!raw.rate || !raw.channels[0]?.length)
+      throw Error('Empty audio source.')
+    pool.set(key(base, id), raw)
+    if (t.rig) {
+      const rendered = await reamp(t.rig.patch, raw.channels[0], raw.rate)
+      if (rendered.length !== raw.channels[0].length)
+        throw Error('Unexpected reamp length.')
+      pool.set(k, { rate: raw.rate, channels: [rendered] })
+    }
+  }
+  const pcm = pool.get(k)!
+  return pcm.channels[0].length / pcm.rate
+}
+export async function hydrate(
+  pool: Map<string, PCM>,
+  t: Track,
+  readAudio: Read,
+  reamp: Reamp,
+  activeTake?: number,
+) {
+  const takes = activeTake === undefined ? t.takes : [t.takes[activeTake]]
+  for (const take of takes)
+    for (const c of take) {
+      const length = await load(pool, t, c.id, readAudio, reamp)
+      if (!(
+        c.start >= 0 &&
+        c.offset >= 0 &&
+        c.length > 0 &&
+        c.offset + c.length <= length + 0.001 &&
+        Number.isFinite(c.start)
+      ))
+        throw Error('Invalid clip bounds.')
+    }
+}
 export function gains(p: Project, t: Track) {
   const gain =
     t.mute || (!t.solo && p.tracks.some((x) => x.solo)) ? 0 : t.level / 100
@@ -353,18 +409,13 @@ export function arrangeBacking(
   }
   t.takes[0] = clips
 }
-export function recording(
-  p: Project,
-  name: string,
-  audio: PCM,
-  folder?: string,
-) {
+export function recording(p: Project, name: string, folder?: string) {
   return {
     kind: 'recording' as const,
     name: name.trim(),
     folder,
     bpm: p.bpm,
-    duration: audio.channels[0].length / audio.rate,
+    duration: duration(p),
     data: { project: structuredClone(p) },
   }
 }

@@ -18,6 +18,8 @@ import {
   key,
   duration,
   mix,
+  hydrate,
+  load,
   clipWarning,
   samplePeak,
   capture,
@@ -124,40 +126,6 @@ function prune() {
         }
   for (const id of s.pool.keys()) if (!keep.has(id)) s.pool.delete(id)
 }
-async function load(pool: Map<string, PCM>, t: Track, id: string) {
-  const k = key(t, id)
-  if (!pool.has(k)) {
-    const base = { ...t, rig: undefined }
-    const raw =
-      pool.get(key(base, id)) ??
-      (await readAudio(id, t.source === 'original' ? undefined : t.source))
-    if (!raw.rate || !raw.channels[0]?.length)
-      throw Error('Empty audio source.')
-    pool.set(key(base, id), raw)
-    if (t.rig) {
-      const rendered = await reamp(t.rig.patch, raw.channels[0], raw.rate)
-      if (rendered.length !== raw.channels[0].length)
-        throw Error('Unexpected reamp length.')
-      pool.set(k, { rate: raw.rate, channels: [rendered] })
-    }
-  }
-  const pcm = pool.get(k)!
-  return pcm.channels[0].length / pcm.rate
-}
-async function hydrate(pool: Map<string, PCM>, t: Track) {
-  for (const take of t.takes)
-    for (const c of take) {
-      const length = await load(pool, t, c.id)
-      if (!(
-        c.start >= 0 &&
-        c.offset >= 0 &&
-        c.length > 0 &&
-        c.offset + c.length <= length + 0.001 &&
-        Number.isFinite(c.start)
-      ))
-        throw Error('Invalid clip bounds.')
-    }
-}
 export async function applyRig(t: Track) {
   const asset = await pick(['rig'])
   if (!asset) return
@@ -167,7 +135,7 @@ export async function applyRig(t: Track) {
     ...t,
     rig: { name: rig.name, patch: structuredClone(patch(rig)) },
   }
-  await hydrate(s.pool, next)
+  await hydrate(s.pool, next, readAudio, reamp)
   remember()
   t.rig = next.rig
   t.mute = false
@@ -186,7 +154,7 @@ async function backing(
   count: number,
 ) {
   const t = track(asset.name, 'original', count)
-  const length = await load(pool, t, asset.id)
+  const length = await load(pool, t, asset.id, readAudio, reamp)
   t.takes.forEach((take) => take.push(clip(asset.id, 0, length)))
   return t
 }
@@ -246,12 +214,17 @@ async function loadProject(add: boolean, selected?: Asset) {
     return
   }
   if (!discard()) return
+  s.message = asset.hasRig
+    ? 'Rendering wet guitar from the recorded rig…'
+    : 'Loading project…'
+  refresh()
+  let message = asset.hasRig ? 'Wet guitar rendered from the recorded rig' : ''
   const pool = new Map<string, PCM>()
   const p: Project = structuredClone(asset.data?.project ?? empty())
   if (asset.data?.project) {
     if (p.version !== 1 || !p.tracks.length)
       throw Error('Unsupported Studio project.')
-    for (const t of p.tracks) await hydrate(pool, t)
+    for (const t of p.tracks) await hydrate(pool, t, readAudio, reamp)
   } else if (asset.kind === 'backing')
     p.tracks.push(await backing(pool, asset, 1))
   else {
@@ -259,7 +232,9 @@ async function loadProject(add: boolean, selected?: Asset) {
       p.tracks.push(track('Stereo mix', 'mix'))
     for (const t of p.tracks) {
       if (asset.tracks?.length && !asset.tracks.includes(t.source)) continue
-      t.takes[0].push(clip(asset.id, 0, await load(pool, t, asset.id)))
+      t.takes[0].push(
+        clip(asset.id, 0, await load(pool, t, asset.id, readAudio, reamp)),
+      )
     }
     let song: Track | undefined
     if (asset.data?.backingId) {
@@ -270,11 +245,12 @@ async function loadProject(add: boolean, selected?: Asset) {
           1,
         )
       } catch {
-        s.message = 'Backing unavailable. Add a backing track from Library.'
+        message = 'Backing unavailable. Add a backing track from Library.'
       }
     }
     alignJam(p, song, asset.data ?? {})
   }
+  s.message = message
   p.bpm ??= asset.bpm
   reset(
     p,
@@ -297,18 +273,17 @@ export function checkedMix() {
 export async function save(wav = false) {
   stop()
   if (!s.name.trim()) throw Error('Enter a recording name.')
-  const audio = checkedMix()
-  if (!audio) return
   if (wav) {
-    await exportAudio(s.name.trim(), audio)
+    const audio = checkedMix()
+    if (audio) await exportAudio(s.name.trim(), audio)
     return
   }
   const folder = await saveDestination('recording', s.folder)
   if (folder === null) return
-  await saveAsset(recording(s.p, s.name, audio, folder), { mix: audio })
+  await saveAsset(recording(s.p, s.name, folder))
   s.folder = folder
   s.dirty = false
-  s.message = 'Saved a new mix in Library · Open it in Practice'
+  s.message = 'Saved project in Library · Original audio reused'
 }
 function tick() {
   if (!s.player && !s.rec) return
@@ -408,7 +383,10 @@ export async function finish() {
   const hot: string[] = []
   for (const t of s.p.tracks)
     if (t.arm) {
-      length = Math.min(length, await load(s.pool, t, asset.id))
+      length = Math.min(
+        length,
+        await load(s.pool, t, asset.id, readAudio, reamp),
+      )
       const source = s.pool.get(key({ ...t, rig: undefined }, asset.id))!
       if (source.channels.some((ch) => samplePeak(ch) >= 1)) hot.push(t.name)
     }

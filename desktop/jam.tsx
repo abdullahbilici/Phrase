@@ -833,12 +833,12 @@ function Lanes() {
               </button>
             </div>
           ) : (
-            <span>
+            <span title="Dry audio with the recorded rig, input gain and live changes">
               {failed
                 ? 'Recording failed'
                 : t.recording
-                  ? 'Recording · Dry + wet'
-                  : 'Dry + wet'}
+                  ? 'Recording · Dry + rig'
+                  : 'Dry + rig snapshot'}
             </span>
           )}
           {cut && (
