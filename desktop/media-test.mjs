@@ -13,7 +13,7 @@ import {
   mkdir,
   rename,
 } from 'node:fs/promises'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { execFileSync, spawnSync } from 'node:child_process'
 import { createMedia } from './media.mjs'
@@ -778,7 +778,7 @@ test('Counted capture, live save and reload use managed files and preserve tempo
   let staging
   await run('save', { name: 'Blues', folder: '' }, async (cmd) => {
     staging = cmd.path
-    assert.ok(staging.startsWith(media.dir + '/'))
+    assert.equal(dirname(staging), media.dir)
     await writeFile(cmd.path, await encodeWav(mono))
     return { transport }
   })
