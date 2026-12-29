@@ -7,6 +7,8 @@ import {
   type Patch,
   type Model,
   register,
+  compatibleModels,
+  defaultParams,
   factoryRig,
   validDraft,
   patch,
@@ -92,7 +94,13 @@ declare global {
 export const api = window.phrase,
   json = JSON.stringify,
   clone = structuredClone
-// Wiring and positions belong to the rig. Each snapshot owns all module settings.
+// Model choice belongs to the rig. Snapshot and comparison tones keep their
+// own switches, but parameters from another model are never interchangeable.
+function forModel(tone: Tone, model: string): Tone {
+  return tone.model === model
+    ? tone
+    : { ...tone, model, params: defaultParams(model) }
+}
 function syncSnapshots(r: Rig) {
   const current = capture(r)
   for (const [i, scene] of r.scenes.entries()) {
@@ -102,7 +110,7 @@ function syncSnapshots(r: Rig) {
       const prior = new Map(scene.tone.map((t) => [t.id, t]))
       scene.tone = current.map((t) => {
         const previous = prior.get(t.id)
-        return previous?.model === t.model ? previous : clone(t)
+        return previous ? forModel(previous, t.model) : clone(t)
       })
     }
   }
@@ -111,6 +119,7 @@ function fingerprint(r: Rig) {
   return json({ ...r, edges: [...r.edges].sort() })
 }
 export class Draft {
+  r: Rig
   past: Rig[] = []
   future: Rig[] = []
   bank = 0
@@ -132,15 +141,20 @@ export class Draft {
     this.signature = fingerprint(r)
   }
   view?: Point & { scale: number }
-  constructor(
-    public r: Rig,
-    saved = true,
-  ) {
+  constructor(r: Rig, saved = true) {
+    this.r = r
     // Older files can contain a newer audible tone than their active snapshot.
     syncSnapshots(r)
     if (saved) this.remember(r)
     this.selected = 'input'
     this.other = capture(r)
+  }
+  replace(next: Rig) {
+    const byId = new Map(next.nodes.map((n) => [n.id, n.model]))
+    this.other = this.other.map((tone) =>
+      forModel(tone, byId.get(tone.id) ?? tone.model),
+    )
+    this.r = next
   }
   savedScene(i: number) {
     const scene = this.r.scenes[i]
@@ -149,8 +163,8 @@ export class Draft {
     const previous = new Map(saved.tone.map((t) => [t.id, t]))
     return {
       ...saved,
-      tone: scene.tone.map(
-        (t) => previous.get(t.id) ?? this.added.get(t.id) ?? t,
+      tone: scene.tone.map((t) =>
+        forModel(previous.get(t.id) ?? this.added.get(t.id) ?? t, t.model),
       ),
     }
   }
@@ -291,7 +305,7 @@ export function change(action: (r: Rig) => void, one?: Change, base = d.r) {
     if (d.past.length > 80) d.past.shift()
   }
   if (next.nodes.length > d.r.nodes.length) d.trackAdded(next)
-  d.r = next
+  d.replace(next)
   d.future = []
   sync(one)
 }
@@ -325,7 +339,7 @@ export function history(redo = false) {
   const r = (redo ? d.future : d.past).pop()
   if (r) {
     ;(redo ? d.past : d.future).push(d.r)
-    d.r = r
+    d.replace(r)
     sync()
   }
 }
@@ -336,7 +350,25 @@ export function remove(n: Block) {
     r.nodes = r.nodes.filter((v) => v.id !== n.id)
   })
 }
+export function changeModel(id: string, model: string) {
+  const node = find(id)
+  if (!node || ui.live || ui.saving || node.model === model) return
+  if (!compatibleModels(node.model).some((m) => m.id === model)) return
+  change((r) => {
+    const n = r.nodes.find((v) => v.id === id)!
+    n.model = model
+    n.params = defaultParams(model)
+  })
+}
+export function resetModule(id: string) {
+  const node = find(id)
+  if (!node || terminal(node) || ui.live || ui.saving) return
+  change((r) => {
+    r.nodes.find((v) => v.id === id)!.params = defaultParams(node.model)
+  })
+}
 export function setParam(n: Block, param: string, value: number, base?: Rig) {
+  if (find(n.id)?.model !== n.model) return
   change(
     (r) => (r.nodes.find((v) => v.id === n.id)!.params[param] = value),
     n.model === 'mixer' ? undefined : { id: n.id, param, value },

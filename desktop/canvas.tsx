@@ -1,4 +1,8 @@
-import { descriptions, groupedModules } from './shell-catalog.ts'
+import {
+  descriptions,
+  favoriteModuleIds,
+  groupedModules,
+} from './shell-catalog.ts'
 import React, { memo, useLayoutEffect, useRef, useState } from 'react'
 import {
   type Point,
@@ -191,7 +195,11 @@ export function drag(
 function readStars(): string[] {
   try {
     const ids = JSON.parse(localStorage.moduleFavorites || '[]')
-    if (Array.isArray(ids)) return ids.filter((id) => typeof id === 'string')
+    if (Array.isArray(ids))
+      return favoriteModuleIds(
+        Object.values(models),
+        ids.filter((id) => typeof id === 'string'),
+      )
   } catch {}
   return []
 }

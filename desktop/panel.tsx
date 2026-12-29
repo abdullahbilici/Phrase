@@ -22,6 +22,8 @@ import {
   remove,
   notice,
   setParam,
+  changeModel,
+  resetModule,
   type Options,
   type Meters,
   type Preview,
@@ -29,7 +31,7 @@ import {
 } from './state.ts'
 import {
   models,
-  block,
+  compatibleModels,
   effect,
   terminal,
   type Block,
@@ -38,11 +40,13 @@ import {
 import { display, color } from './canvas.tsx'
 export function Choice({
   id,
+  hint,
   value,
   list,
   onPick,
 }: {
   id?: string
+  hint?: string
   value: string
   list: string[]
   onPick: (s: string, i: number) => void
@@ -73,7 +77,9 @@ export function Choice({
       <button
         ref={ref}
         className="choice"
-        title={value}
+        title={hint ? value + ' — ' + hint : value}
+        aria-description={hint}
+        aria-haspopup="menu"
         id={id}
         aria-expanded={!!rect}
         disabled={!list.length}
@@ -81,8 +87,10 @@ export function Choice({
           open(rect ? undefined : e.currentTarget.getBoundingClientRect())
         }
         onKeyDown={(e) => {
-          if (e.key === 'ArrowDown')
+          if (e.key === 'ArrowDown') {
+            e.preventDefault()
             open(e.currentTarget.getBoundingClientRect())
+          }
         }}
       >
         <span>{value}</span>
@@ -90,6 +98,8 @@ export function Choice({
       {rect && (
         <div
           ref={menu}
+          role="menu"
+          aria-labelledby={id}
           className={'choices ' + (id === 'rig' ? '' : 'console')}
           style={{
             left: Math.min(innerWidth - 285, rect.left),
@@ -101,6 +111,8 @@ export function Choice({
           onKeyDown={(e) => {
             const items = menu.current!.querySelectorAll('button'),
               i = Array.from(items).indexOf(e.target as HTMLButtonElement)
+            if (['Home', 'End', 'ArrowUp', 'ArrowDown'].includes(e.key))
+              e.preventDefault()
             if (['Escape', 'Tab'].includes(e.key)) {
               e.stopPropagation()
               open(undefined)
@@ -120,6 +132,7 @@ export function Choice({
                 ?.focus()
           }}
         >
+          {hint && <span className="choiceHint">{hint}</span>}
           {list.map((s, i) => (
             <button
               key={i}
@@ -972,6 +985,16 @@ function Trace({ n }: { n: Block }) {
 export function Panel({ n }: { n: Block }) {
   const m = models[n.model],
     base = useRef<Rig | undefined>(undefined)
+  const options = compatibleModels(n.model)
+  const names = new Set<string>(),
+    duplicate = new Set<string>()
+  for (const { name } of options) {
+    if (names.has(name)) duplicate.add(name)
+    names.add(name)
+  }
+  const labels = options.map(({ name, id }) =>
+    duplicate.has(name) ? name + ' · ' + id : name,
+  )
   return (
     <div
       id="desk"
@@ -990,25 +1013,19 @@ export function Panel({ n }: { n: Block }) {
               {m.category.toUpperCase()}
               <span id="moduleDsp" />
             </small>
-            <h2>{m.name}</h2>
-            {effect(n) && (
-              <Choice
-                id="preset"
-                value={
-                  m.parameters.some((p) => p.initial !== n.params[p.id])
-                    ? 'Custom'
-                    : 'Default'
-                }
-                list={['Default']}
-                onPick={() =>
-                  change((r) => {
-                    r.nodes.find((v) => v.id === n.id)!.params = block(
-                      n.model,
-                    ).params
-                  })
-                }
-              />
-            )}
+            <h2>
+              {options.length ? (
+                <Choice
+                  id="moduleModel"
+                  value={labels[options.indexOf(m)]}
+                  list={labels}
+                  hint="Changing the model resets this module’s parameters in all snapshots."
+                  onPick={(_, index) => changeModel(n.id, options[index].id)}
+                />
+              ) : (
+                m.name
+              )}
+            </h2>
             <div className="actions flex">
               {effect(n) && (
                 <button
@@ -1034,6 +1051,18 @@ export function Panel({ n }: { n: Block }) {
               >
                 {n.mute ? 'Unmute' : 'Mute'}
               </button>
+              {effect(n) && (
+                <button
+                  id="resetModule"
+                  title="Restore this module’s default parameters in the current snapshot. Bypass and mute stay unchanged."
+                  disabled={
+                    !m.parameters.some((p) => p.initial !== n.params[p.id])
+                  }
+                  onClick={() => resetModule(n.id)}
+                >
+                  Reset
+                </button>
+              )}
               <button onClick={() => remove(n)}>Remove</button>
             </div>
           </div>

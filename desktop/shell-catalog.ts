@@ -42,18 +42,34 @@ export const descriptions: Record<string, string> = {
     'Alternate the volume above and below the crossover frequency.',
 }
 
+type Entry = Pick<Model, 'id' | 'category' | 'name'>
+const families = new Map([
+  ['amp', { id: 'clean-amp', name: 'Amp' }],
+  ['cabinet', { id: 'open-1x12', name: 'Cabinet' }],
+])
+
+// Old favorites may name any model in a family. The picker now stars the family.
+export function favoriteModuleIds(models: Model[], stars: string[]) {
+  const ids = new Map(
+    models.map((m) => [m.id, families.get(m.category)?.id ?? m.id]),
+  )
+  return [...new Set(stars.map((id) => ids.get(id) ?? id))]
+}
+
 export function groupedModules(
   models: Model[],
   search: string,
   stars?: ReadonlySet<string>,
 ) {
   const query = search.trim().toLowerCase()
-  const groups = new Map<string, Model[]>()
+  const groups = new Map<string, Entry[]>()
   for (const title of Object.values(categories)) groups.set(title, [])
+  const entries = new Map<string, Entry>()
   for (const model of models) {
+    const family = families.get(model.category)
     if (
       ['input', 'output'].includes(model.id) ||
-      (stars && !stars.has(model.id))
+      (stars && !stars.has(family?.id ?? model.id))
     )
       continue
     const title = categories[model.category] ?? model.category
@@ -63,6 +79,11 @@ export function groupedModules(
         .includes(query)
     )
       continue
+    const entry = family ? { ...family, category: model.category } : model
+    entries.set(entry.id, entry)
+  }
+  for (const model of entries.values()) {
+    const title = categories[model.category] ?? model.category
     if (!groups.has(title)) groups.set(title, [])
     groups.get(title)!.push(model)
   }

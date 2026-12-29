@@ -124,6 +124,29 @@ test('Module search retains category headings, filters favorites by ID and exclu
   assert.deepEqual(search('cabinet', new Set(['clean-amp'])), [])
 })
 
+test('Module picker groups models by family while keeping imported names searchable and old favorites usable', async () => {
+  const { groupedModules, favoriteModuleIds } =
+    await import('./shell-catalog.ts')
+  const catalog = [
+    { id: 'custom-nam', name: 'Fireball', category: 'amp' },
+    { id: 'clean-amp', name: 'Clean Amp', category: 'amp' },
+    { id: 'open-1x12', name: 'Open 1x12', category: 'cabinet' },
+    { id: 'studio-ir', name: 'Wood Room', category: 'cabinet' },
+  ]
+  const items = (query, stars) =>
+    groupedModules(catalog, query, stars).flatMap(([, group]) =>
+      group.map(({ id, name }) => [id, name]),
+    )
+  const amp = ['clean-amp', 'Amp'],
+    cabinet = ['open-1x12', 'Cabinet']
+  assert.deepEqual(items(''), [amp, cabinet])
+  assert.deepEqual(items(' FireBall '), [amp])
+  assert.deepEqual(items('wood room'), [cabinet])
+  const favorites = favoriteModuleIds(catalog, ['custom-nam', 'clean-amp'])
+  assert.deepEqual(favorites, ['clean-amp'])
+  assert.deepEqual(items('custom-nam', new Set(favorites)), [amp])
+})
+
 test('Directional capabilities override stale shared rates and migrate forced preferences', () => {
   const split = [
     {

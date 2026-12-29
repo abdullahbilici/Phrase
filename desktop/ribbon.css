@@ -382,11 +382,29 @@ h2 {
   font-weight: 500;
   margin: 10px 0 14px;
 }
-#preset {
-  color: #d3d5cc;
-  border-bottom: 1px solid #575b53;
-  padding: 7px 0;
-  width: 100%;
+#moduleModel {
+  max-width: 100%;
+  letter-spacing: inherit;
+  outline-offset: -2px;
+}
+#moduleModel::after {
+  flex: none;
+}
+#moduleModel span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+#moduleModel + .choices {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  letter-spacing: normal;
+}
+.choiceHint {
+  display: block;
+  margin: 6px 11px 10px;
+  font-size: 12px;
+  line-height: 1.4;
+  color: #b6b8bf;
 }
 .actions {
   margin-top: 22px;
@@ -726,7 +744,7 @@ dialog .label {
   color: #ae431d;
 }
 #desk .actions {
-  gap: 14px;
+  gap: clamp(6px, calc(3vw - 25px), 14px);
 }
 #desk .actions button {
   white-space: nowrap;

@@ -75,6 +75,16 @@ export type Patch = {
 }
 export const terminal = (n: Block) => ['input', 'output'].includes(n.model)
 export const effect = (n: Block) => models[n.model].category !== 'routing'
+export function compatibleModels(model: string): Model[] {
+  const category = models[model]?.category
+  if (category !== 'amp' && category !== 'cabinet') return []
+  return Object.values(models).filter((m) => m.category === category)
+}
+export function defaultParams(model: string) {
+  return Object.fromEntries(
+    models[model].parameters.map((p) => [p.id, p.initial]),
+  )
+}
 export function block(model: string, id: string = crypto.randomUUID()): Block {
   return {
     model,
@@ -83,9 +93,7 @@ export function block(model: string, id: string = crypto.randomUUID()): Block {
     y: 0,
     mute: false,
     bypass: false,
-    params: Object.fromEntries(
-      models[model].parameters.map((p) => [p.id, p.initial]),
-    ),
+    params: defaultParams(model),
   }
 }
 export function capture(r: Rig) {

@@ -19,12 +19,21 @@ import {
 import { drawSignal } from './signal.ts'
 import { _electron } from 'playwright-core'
 import assert from 'node:assert/strict'
-import { mkdir, writeFile, mkdtemp, rm, realpath } from 'node:fs/promises'
+import {
+  mkdir,
+  readFile,
+  writeFile,
+  mkdtemp,
+  rm,
+  realpath,
+} from 'node:fs/promises'
 import { resolve } from 'node:path'
 import { tmpdir } from 'node:os'
 const pageErrors = []
 const folder = await mkdtemp(tmpdir() + '/phrase-smoke-')
 let app
+const rigReset = (page) =>
+  page.locator('.title').getByRole('button', { name: 'Reset', exact: true })
 const dev = process.env.PHRASE_DEV === '1'
 async function checkInput(page) {
   await page.locator('.node.selected[data-id="input"]').waitFor()
@@ -129,6 +138,23 @@ try {
     tone: structuredClone(series.scenes[0].tone),
   }))
   await writeFile(folder + '/Rigs/' + multi.id + '.json', JSON.stringify(multi))
+  const modelTest = rig('Model test', {
+    version: 1,
+    output: 'mod',
+    nodes: [
+      { id: 'amp', model: 'nam-a2', a: 'input', params: { gain: -12 } },
+      { id: 'cab', model: 'cab-ir', a: 'amp' },
+      { id: 'mod', model: 'chorus', a: 'cab' },
+    ],
+  })
+  modelTest.scenes[0].name = 'Glass'
+  const tone = structuredClone(modelTest.scenes[0].tone)
+  tone[0].params.gain = -6
+  tone[0].bypass = true
+  tone[1].mute = true
+  modelTest.scenes.push({ name: 'Heat', tone })
+  const modelFile = folder + '/Rigs/' + modelTest.id + '.json'
+  await writeFile(modelFile, JSON.stringify(modelTest))
   const pairedRig = rig('Paired snapshots')
   pairedRig.scenes[0].name = 'First scene'
   pairedRig.scenes.push({ name: 'Last scene', tone: [] })
@@ -401,6 +427,28 @@ try {
   ]) {
     await p.setViewportSize({ width, height })
     await settled(p, false)
+    const actionRow = await p.locator('#desk .actions').evaluate((row) => {
+      const bounds = row.getBoundingClientRect()
+      const buttons = [...row.querySelectorAll('button')].map((b) =>
+        b.getBoundingClientRect(),
+      )
+      return (
+        buttons.length === 4 &&
+        buttons.every(
+          (b) =>
+            Math.abs(b.y - buttons[0].y) < 1 && b.right <= bounds.right + 1,
+        )
+      )
+    })
+    assert.ok(actionRow, 'Module actions overflow at ' + width)
+    const picker = p.locator('#moduleModel')
+    await picker.press('ArrowDown')
+    await p
+      .locator('#desk [role=menuitemradio][aria-checked=true]:focus')
+      .waitFor()
+    await p.keyboard.press('Escape')
+    await p.locator('#moduleModel[aria-expanded=false]:focus').waitFor()
+    assert.equal(await picker.innerText(), 'Cab IR')
     await cab.hover()
     await cab.locator('.quick').waitFor()
     const popover = await cab.locator('.quick').boundingBox()
@@ -413,6 +461,110 @@ try {
     )
     await cab.locator('.quick button').last().hover()
   }
+  async function checkModels(page, reopened) {
+    await chooseRig(page, modelTest.name)
+    const desk = page.locator('#desk')
+    const model = desk.locator('h2 #moduleModel')
+    const reset = desk.getByRole('button', { name: 'Reset', exact: true })
+    const slider = desk.locator('.params input').first()
+    const node = (id) => page.locator('.node[data-id="' + id + '"]').click()
+    const scene = async (name) => {
+      const button = page.locator('#memories .recall').filter({ hasText: name })
+      await button.click()
+      await button.and(page.locator('[aria-pressed=true]')).waitFor()
+    }
+    const pick = async (name) => {
+      await model.click()
+      await desk.getByRole('menuitemradio', { name, exact: true }).click()
+      assert.equal(await model.innerText(), name)
+    }
+    const adjust = async () => {
+      await slider.press('ArrowRight')
+      await slider.evaluate((el) => el.blur())
+      return slider.inputValue()
+    }
+    const undo = () => page.getByTitle('Undo', { exact: true }).click()
+    if (!reopened) {
+      for (const [family, initial] of [
+        ['Amp', 'Clean Amp'],
+        ['Cabinet', 'Open 1x12'],
+      ]) {
+        await page.locator('#addModule').click()
+        await page
+          .locator('#lib')
+          .getByRole('button', { name: family, exact: true })
+          .press('Enter')
+        await model.getByText(initial, { exact: true }).waitFor()
+        assert.equal(
+          await page.locator('.node').count(),
+          modelTest.nodes.length + 1,
+        )
+        await undo()
+        assert.equal(
+          await page.locator('.node').count(),
+          modelTest.nodes.length,
+        )
+      }
+    }
+    await node('amp')
+    if (!reopened) {
+      assert.equal(await model.innerText(), 'NAM A2')
+      await pick('Crunch Amp')
+      assert.equal(await slider.inputValue(), '18')
+      await undo()
+      assert.equal(await model.innerText(), 'NAM A2')
+      assert.equal(await slider.inputValue(), '-12')
+      await scene('Heat')
+      assert.equal(await slider.inputValue(), '-6')
+      await scene('Glass')
+      await pick('Crunch Amp')
+      assert.ok(await reset.isDisabled())
+      assert.equal(await adjust(), '18.1')
+      await scene('Heat')
+      assert.equal(await slider.inputValue(), '18')
+      await adjust()
+      await reset.click()
+      assert.equal(await slider.inputValue(), '18')
+      await node('cab')
+      await pick('Closed 4x12')
+      assert.equal(await slider.inputValue(), '65')
+      await adjust()
+      await reset.click()
+      assert.equal(await slider.inputValue(), '65')
+      await node('mod')
+      assert.equal(await desk.locator('#preset,#moduleModel').count(), 0)
+      const old = await slider.inputValue()
+      assert.notEqual(await adjust(), old)
+      await reset.click()
+      assert.equal(await slider.inputValue(), old)
+      await page.getByRole('button', { name: 'Save', exact: true }).click()
+      await page.getByText('Saved', { exact: true }).waitFor()
+      const stored = JSON.parse(await readFile(modelFile, 'utf8'))
+      assert.deepEqual(stored.edges, modelTest.edges)
+      for (const { tone } of stored.scenes)
+        assert.deepEqual(
+          tone.map((n) => n.model),
+          ['crunch-amp', 'closed-4x12', 'chorus'],
+        )
+    }
+    await scene('Glass')
+    await node('amp')
+    assert.equal(await model.innerText(), 'Crunch Amp')
+    assert.equal(await slider.inputValue(), '18.1')
+    await node('cab')
+    assert.equal(await model.innerText(), 'Closed 4x12')
+    await scene('Heat')
+    await desk.getByRole('button', { name: 'Unmute', exact: true }).waitFor()
+    await node('amp')
+    assert.equal(await model.innerText(), 'Crunch Amp')
+    assert.equal(await slider.inputValue(), '18')
+    await desk.getByRole('button', { name: 'Enable', exact: true }).waitFor()
+    assert.equal(await desk.locator('#preset').count(), 0)
+    console.log('Shared models, per-scene parameters, routing and reset OK', {
+      reopened,
+    })
+  }
+  await checkModels(p, false)
   await chooseRig(p, 'Clean')
   await checkInput(p)
   await checkTools(p)
@@ -707,7 +859,7 @@ try {
   const cut = await p.locator('.hit').nth(4).boundingBox()
   await p.mouse.click(cut.x + cut.width / 2, cut.y + cut.height / 2)
   await p.getByText(/Incomplete path|Disconnected/).waitFor()
-  const reset = p.getByRole('button', { name: 'Reset', exact: true })
+  const reset = rigReset(p)
   const cutCount = await p.locator('.hit').count()
   await reset.click()
   await p.getByText('Saved', { exact: true }).waitFor()
@@ -774,6 +926,7 @@ try {
   await checkMix(q, ids)
   await reopenLibrary(q, ids)
   await q.getByText('Reopened').waitFor()
+  await checkModels(q, true)
   const reopened = await openSnapshots(q)
   for (let i = 1; i <= 3; i++) {
     await q.keyboard.press(String(i))
@@ -790,6 +943,25 @@ try {
   assert.equal(await q.locator('.node').count(), 22)
   await q.keyboard.press('/')
   const modules = q.locator('#lib')
+  await modules.locator('.item').first().waitFor()
+  const moduleNames = await modules.locator('.item').allTextContents()
+  assert.deepEqual(
+    moduleNames
+      .filter((name) =>
+        [
+          'Amp',
+          'Cabinet',
+          'Clean Amp',
+          'Crunch Amp',
+          'Open 1x12',
+          'Closed 4x12',
+          'NAM A2',
+          'Cab IR',
+        ].includes(name),
+      )
+      .sort(),
+    ['Amp', 'Cabinet'],
+  )
   const category = modules.locator('.category').first()
   await category.click()
   assert.equal(await category.getAttribute('aria-expanded'), 'false')
@@ -814,7 +986,7 @@ try {
   await q.getByText('Reset snapshot', { exact: true }).click()
   assert.equal(await addedSlider.inputValue(), startingValue)
   assert.equal(await q.locator('.snapshotDot').count(), 0)
-  await q.getByRole('button', { name: 'Reset', exact: true }).click()
+  await rigReset(q).click()
   await q.getByText('Saved', { exact: true }).waitFor()
   await q.setViewportSize({ width: 900, height: 700 })
   await layoutCheck(q)
