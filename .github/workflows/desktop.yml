@@ -30,8 +30,8 @@ jobs:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v6
         with:
           node-version: 24
           cache: npm
@@ -51,8 +51,14 @@ jobs:
           checked() {
             local log="$RUNNER_TEMP/phrase-build.log"
             if ! "$@" 2>&1 | tee "$log"; then
-              echo "::error::Failed $*"
-              grep -iE 'error|fail|✖|exception' "$log" | head -8 | sed 's/^/::error::/' || true
+              # Include the failure body, not just the build summary. Escape
+              # log text so it remains part of one GitHub annotation.
+              local context
+              context=$(grep -iE -B2 -A12 -m3 'error|failed|not ok|✖|exception|assertion' "$log" || tail -16 "$log")
+              context=$(printf '%s' "$context" | cut -c1-280 | head -42 || true)
+              context=${context//%/%25}
+              context=${context//$'\r'/}
+              echo "::error title=Failed $*::${context//$'\n'/%0A}"
               exit 1
             fi
           }

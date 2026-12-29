@@ -1,31 +1,15 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { mkdtempSync, rmSync } from 'node:fs'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
-import { after, before, test } from 'node:test'
-import { fileURLToPath } from 'node:url'
+import { dirname, join } from 'node:path'
+import { test } from 'node:test'
+import { builtHost } from './native.mjs'
 import { build } from './practice-source.ts'
 import { analyse, Tracker } from './practice-track.ts'
 
-let dir, binary
-before(() => {
-  dir = mkdtempSync(join(tmpdir(), 'phrase-pipeline-'))
-  binary = join(dir, 'pipeline')
-  const source = fileURLToPath(
-    new URL('../tests/practice-pipeline.cpp', import.meta.url),
-  )
-  execFileSync(process.env.CXX || 'c++', [
-    '-std=c++20',
-    '-O2',
-    source,
-    '-o',
-    binary,
-  ])
-})
-after(() => {
-  if (dir) rmSync(dir, { recursive: true, force: true })
-})
+const binary = join(
+  dirname(builtHost()),
+  process.platform === 'win32' ? 'practice_pipeline.exe' : 'practice_pipeline',
+)
 
 function run(
   skill,
