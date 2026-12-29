@@ -1,3 +1,4 @@
+import { builtHost } from './native.mjs'
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
@@ -1052,14 +1053,13 @@ test('Large automation survives catalog failure, retry and save without enlargin
 })
 
 test('Native offline take keeps frame automation and dry only through a project reopen', async (t) => {
-  const { fileURLToPath } = await import('node:url')
   const { startEngine } = await import('../bridge/host.mjs')
   const { reamp } = await import('./reamp.mjs')
   const { empty, capture, recording } = await import('./studio-audio.ts')
   const { root, dir } = await setup(t)
   const exe =
     process.env.PHRASE_STUDIO_ENGINE ??
-    fileURLToPath(new URL('../build/phrase_live', import.meta.url))
+    builtHost()
   const open = () =>
     createMedia(root, undefined, (options) => reamp(exe, root, options))
   const media = open()

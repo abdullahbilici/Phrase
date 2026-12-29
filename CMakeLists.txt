@@ -1,5 +1,13 @@
-cmake_minimum_required(VERSION 3.20)
+cmake_minimum_required(VERSION 3.22) # JUCE 8
 project(Phrase LANGUAGES CXX)
+
+if(MSVC)
+    # The packaged host must start without a separately installed VC runtime.
+    if(NOT DEFINED CMAKE_MSVC_RUNTIME_LIBRARY)
+        set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+    endif()
+    add_compile_options(/utf-8 /Zc:__cplusplus)
+endif()
 
 # Let clangd use the same language standard and include paths as the build.
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
@@ -61,7 +69,7 @@ if(BUILD_TESTING)
         find_program(NODE_PROGRAM node)
         if(NODE_PROGRAM)
             add_test(NAME bridge COMMAND "${NODE_PROGRAM}" "${CMAKE_CURRENT_SOURCE_DIR}/tests/bridge.mjs" $<TARGET_FILE:phrase_live>)
-            set_tests_properties(bridge PROPERTIES TIMEOUT 20)
+            set_tests_properties(bridge PROPERTIES TIMEOUT 60)
         endif()
     endif()
 endif()

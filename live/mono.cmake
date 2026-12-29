@@ -12,6 +12,10 @@ FetchContent_MakeAvailable(namcore nam_eigen)
 file(GLOB nam_sources "${namcore_SOURCE_DIR}/NAM/*.cpp" "${namcore_SOURCE_DIR}/NAM/wavenet/*.cpp")
 add_library(phrase_nam OBJECT ${nam_sources})
 target_compile_features(phrase_nam PUBLIC cxx_std_20)
+if(MSVC)
+    # WaveNet's Eigen specializations can exceed the COFF section limit.
+    target_compile_options(phrase_nam PRIVATE /bigobj)
+endif()
 target_compile_definitions(phrase_nam PUBLIC NAM_SAMPLE_FLOAT NAM_ENABLE_A2_FAST)
 target_include_directories(phrase_nam SYSTEM PUBLIC
     "${namcore_SOURCE_DIR}" "${namcore_SOURCE_DIR}/Dependencies/nlohmann" "${nam_eigen_SOURCE_DIR}")

@@ -29,7 +29,7 @@ int transportTest() {
     using namespace juce;
     auto temp=[]{
         auto name=std::filesystem::temp_directory_path()/(Uuid().toString().toStdString()+".wav");
-        return TemporaryFile(File(),File(String(name.string())));
+        return TemporaryFile(File(),File(String(name.c_str())));
     };
     auto dry=temp(),wet=temp();
     phrase::Transport t(48000,true);
@@ -336,9 +336,11 @@ int transportTest() {
 #endif
     // Also exercise the live command handoff with a separate render thread.
     phrase::Transport live(48000);
-    std::jthread audio([&](std::stop_token stop){
-        while (!stop.stop_requested()) live.render(raw,fx,gain,nullptr,0,0);
+    std::atomic<bool> stop{};
+    std::thread audio([&]{
+        while (!stop) live.render(raw,fx,gain,nullptr,0,0);
     });
+    const juce::ScopeGuard join{[&] { stop=true; audio.join(); }};
     live.request(JSON::parse(R"({"action":"loop","command":"record"})"));
     auto reading=live.request(JSON::parse(R"({"op":"meters"})"));
     expect(double(reading["loopSeconds"])>=1 && double(reading["frames"])>=48000,"Live handoff");

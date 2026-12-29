@@ -92,6 +92,16 @@ try {
       assert.equal(await relocated.close(), 0)
     }
   }
+  // Launch arguments must retain paths outside the Windows ANSI code page.
+  const assets = join(dir, 'Ölçüm 音')
+  await mkdir(assets)
+  await copyFile(sample, join(assets, 'test.wav'))
+  const custom = startEngine(process.argv[2], ['--offline', '--assets', assets])
+  try {
+    assert.ok((await custom.catalog()).some(m => m.id.startsWith('user-') && m.name === 'IR test'))
+  } finally {
+    assert.equal(await custom.close(), 0)
+  }
   const base = await relocatedCatalog('{')
   assert.ok(base.some(m => m.id === 'chorus'))
   assert.ok(!base.some(m => ['nam-a2', 'cab-ir'].includes(m.id)))

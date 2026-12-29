@@ -1,9 +1,9 @@
+import { builtHost } from './native.mjs'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtemp, readdir, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { fileURLToPath } from 'node:url'
 import { createMedia } from './media.mjs'
 import { reamp } from './reamp.mjs'
 import {
@@ -73,7 +73,7 @@ test('Native drive, printed WAV and dry reamp survive a Studio project round tri
   ctx.after(() => rm(dir, { recursive: true, force: true }))
   const exe =
     process.env.PHRASE_STUDIO_ENGINE ??
-    fileURLToPath(new URL('../build/phrase_live', import.meta.url))
+    builtHost()
   const root = join(dir, 'profile')
   const open = () =>
     createMedia(root, undefined, (options) => reamp(exe, dir, options))

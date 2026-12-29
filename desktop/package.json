@@ -18,10 +18,12 @@
     "build": "tsc --noEmit && node build.mjs",
     "start": "npm run build && electron dist",
     "package": "npm run build && node package.mjs",
-    "test": "node --experimental-strip-types --test test.mjs *-test.mjs",
+    "release": "npm run build && node release.mjs",
+    "test": "node --experimental-strip-types --test test.mjs \"*-test.mjs\"",
     "smoke": "node smoke.mjs"
   },
   "devDependencies": {
+    "electron-builder": "26.18.0",
     "playwright-core": "^1.66.1"
   }
 }

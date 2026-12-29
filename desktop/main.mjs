@@ -1,3 +1,4 @@
+import { builtHost, hostName } from './native.mjs'
 import {
   app,
   BrowserWindow,
@@ -27,8 +28,8 @@ import {
 } from 'node:fs/promises'
 const page = join(app.getAppPath(), 'index.html')
 const exe = app.isPackaged
-  ? join(process.resourcesPath, 'phrase_live')
-  : join(app.getAppPath(), '../../build/phrase_live')
+  ? join(process.resourcesPath, hostName)
+  : builtHost(join(app.getAppPath(), '../../build'))
 const folder = join(app.getPath('userData'), 'Rigs')
 const assets = join(app.getPath('userData'), 'Models')
 const engine = (args = ['--offline']) =>

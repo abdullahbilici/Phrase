@@ -3,6 +3,9 @@
 #include "nux.hpp"
 #include "reamp.hpp"
 #if JUCE_WINDOWS
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
 #include <windows.h>
 #else
 #include <poll.h>
@@ -333,7 +336,15 @@ void printLevel(const char* label, float peak) {
 int transportTest();
 #endif
 
+#if JUCE_WINDOWS && defined(_MSC_VER)
+int wmain(int argc, wchar_t** args) try {
+    // Node supplies UTF-16 device names and model paths. Narrow argv would
+    // already have lost characters outside the Windows system code page.
+    std::vector<std::string> argv;
+    for (int i=0;i<argc;++i) argv.push_back(juce::String(args[i]).toStdString());
+#else
 int main(int argc, char** argv) try {
+#endif
     if (argc == 2 && std::string(argv[1]) == "--reamp") return phrase::reamp();
 #ifdef PHRASE_TRANSPORT_TEST
     if (argc==2 && std::string(argv[1])=="--transport-test") return transportTest();
@@ -357,8 +368,8 @@ int main(int argc, char** argv) try {
             return 0;
         }
         if (++i >= argc) throw std::invalid_argument("Missing option value");
-        if (key == "--input") input = juce::String::fromUTF8(argv[i]);
-        else if (key == "--output") output = juce::String::fromUTF8(argv[i]);
+        if (key == "--input") input = juce::String(std::string(argv[i]));
+        else if (key == "--output") output = juce::String(std::string(argv[i]));
         else if (key == "--assets") assets = argv[i];
         else if (key == "--rig") preset = argv[i];
         else if (key == "--seconds") seconds = std::stoi(argv[i]);
@@ -487,15 +498,15 @@ int main(int argc, char** argv) try {
     // WAV decoding, writer shutdown and pipe I/O can stall the control thread.
     // Keep the routing check independent and mute directly on failure.
     std::atomic<bool> unsafeRoute{};
-    std::jthread watchdog;
-    struct MuteBeforeJoin {
-        Live& live;
-        ~MuteBeforeJoin() { live.failed=true; }
-    } mute{live};
-    if (pedal) watchdog=std::jthread([&](std::stop_token stopToken) {
+    std::thread watchdog;
+    const juce::ScopeGuard muteBeforeJoin{[&] {
+        live.failed=true;
+        if (watchdog.joinable()) watchdog.join();
+    }};
+    if (pedal) watchdog=std::thread([&] {
         using namespace std::chrono_literals;
         auto next=start+1s;
-        while (!stopToken.stop_requested() && !live.failed) {
+        while (!live.failed) {
             if (std::chrono::steady_clock::now()<next) {
                 std::this_thread::sleep_for(10ms);
                 continue;

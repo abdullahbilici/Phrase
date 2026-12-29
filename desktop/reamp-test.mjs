@@ -1,14 +1,14 @@
+import { builtHost } from './native.mjs'
 import assert from 'node:assert/strict'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
-import { fileURLToPath } from 'node:url'
 import { spawnSync } from 'node:child_process'
 import { reamp } from './reamp.mjs'
 
 const exe = process.argv[2]
   ? resolve(process.argv[2])
-  : fileURLToPath(new URL('../build/phrase_live', import.meta.url))
+  : builtHost()
 const assets = await mkdtemp(join(tmpdir(), 'Phrase Models ü-'))
 try {
   const samples = Float32Array.from({ length: 262153 }, (_, i) => Math.sin(i / 31) / 4).subarray(4)

@@ -1,3 +1,4 @@
+import { builtHost } from './native.mjs'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { startEngine } from '../bridge/host.mjs'
@@ -17,7 +18,7 @@ import {
 } from './graph.ts'
 test('Real engine, routing and scene round trips', async () => {
   const engine = startEngine(
-    process.env.PHRASE_ENGINE || '../build/phrase_live',
+    process.env.PHRASE_ENGINE || builtHost(),
   )
   try {
     register(await engine.catalog())

@@ -53,6 +53,7 @@ function identity(id) {
   return id
 }
 async function regular(path, limit) {
+  if (process.platform === 'win32') check(!(await lstat(path)).isSymbolicLink(), 'Invalid media link')
   const file = await open(
     path,
     constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK,
@@ -603,6 +604,7 @@ export function createMedia(
     active = null
   const pending = join(dir, 'finished.json')
   async function withTrack(token, sync, fn) {
+    if (process.platform === 'win32') check(!(await lstat(path(token))).isSymbolicLink(), 'Invalid audio link')
     const handle = await open(
       path(token),
       (sync ? constants.O_RDWR : constants.O_RDONLY) |

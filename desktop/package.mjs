@@ -1,3 +1,4 @@
+import 'electron'
 import { execFileSync } from 'node:child_process'
 import {
   readFileSync,
@@ -14,7 +15,7 @@ for (const { file } of catalog) {
     throw Error('Invalid model filename')
 }
 const run = (cmd, ...args) => execFileSync(cmd, args, { stdio: 'inherit' })
-const app = 'release/Phrase.app',
+const app = process.argv[2] ?? 'release/Phrase.app',
   c = app + '/Contents/',
   r = c + 'Resources/',
   plist = c + 'Info.plist'

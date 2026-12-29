@@ -1,4 +1,3 @@
-import { execFileSync } from 'node:child_process'
 import { build } from 'esbuild'
 import { copyFileSync, readFileSync, writeFileSync } from 'node:fs'
 await build({
@@ -36,13 +35,14 @@ writeFileSync(
   JSON.stringify({ name: 'Phrase', main: 'main.mjs', version }),
 )
 
-// Use the same artwork for Finder and the running Dock tile.
-if (process.platform === 'darwin')
-  execFileSync('sips', [
-    '-s',
-    'format',
-    'png',
-    'Phrase.icns',
-    '--out',
-    'dist/Phrase.png',
-  ])
+// The ic09 chunk is the native 512px PNG, also usable on Windows/Linux.
+const icon = readFileSync('Phrase.icns')
+for (let i = 8; i + 8 <= icon.length;) {
+  const bytes = icon.readUInt32BE(i + 4)
+  if (bytes < 8 || i + bytes > icon.length) break
+  if (icon.toString('ascii', i, i + 4) === 'ic09') {
+    writeFileSync('dist/Phrase.png', icon.subarray(i + 8, i + bytes))
+    break
+  }
+  i += bytes
+}

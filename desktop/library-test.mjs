@@ -1,4 +1,4 @@
-import { fileURLToPath } from 'node:url'
+import { builtHost } from './native.mjs'
 import { rhythm } from './practice-source.ts'
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
@@ -23,7 +23,7 @@ test('Mixed library, nested destinations and compatible searches survive reopeni
   const other = await library({ action: 'folder', name: 'Practice' })
   const engine = startEngine(
     process.env.PHRASE_ENGINE ||
-      fileURLToPath(new URL('../build/phrase_live', import.meta.url)),
+      builtHost(),
   )
   try {
     register(await engine.catalog())
