@@ -133,7 +133,7 @@ export function insert(r: Rig, id: string, [a, i, b, j]: Edge) {
 export function patch(r: Rig): Patch {
   const source = (id: string, i = 0) => {
     const edge = r.edges.find((e) => e[2] === id && e[3] === i)
-    if (!edge) throw Error('Incomplete path · Previous sound retained')
+    if (!edge) throw Error('Incomplete path')
     return edge[0]
   }
   const output = source('output')
@@ -142,8 +142,7 @@ export function patch(r: Rig): Patch {
     .map((n) => {
       const { id, model, mute, bypass, params } = n
       const a = source(id)
-      if (!r.edges.some((e) => e[0] === id))
-        throw Error('Disconnected module · Previous sound retained')
+      if (!r.edges.some((e) => e[0] === id)) throw Error('Disconnected module')
       return {
         id,
         model,
@@ -158,6 +157,40 @@ export function patch(r: Rig): Patch {
     })
   return { version: 1, nodes, output }
 }
+// An unfinished branch outside the Output path belongs in the saved document,
+// but must not prevent the connected part from playing.
+export function livePatch(r: Rig): { doc?: Patch; warning: string } {
+  const connected = new Set(['output'])
+  const visit = (id: string): boolean => {
+    if (id === 'input') return true
+    const node = r.nodes.find((n) => n.id === id)
+    if (!node) return false
+    for (let port = 0; port < (node.model === 'mixer' ? 2 : 1); port++) {
+      const source = r.edges.find((e) => e[2] === id && e[3] === port)?.[0]
+      if (!source) return false
+      if (connected.has(source)) continue
+      connected.add(source)
+      if (!visit(source)) return false
+    }
+    return true
+  }
+  if (!visit('output')) return { warning: 'Incomplete path · Guitar muted' }
+  const nodes = r.nodes.filter((n) => connected.has(n.id))
+  return {
+    doc: patch({ ...r, nodes }),
+    warning:
+      nodes.length === r.nodes.length
+        ? ''
+        : 'Incomplete path · Unconnected modules ignored',
+  }
+}
+
+export const silentPatch: Patch = {
+  version: 1,
+  output: 'silent',
+  nodes: [{ id: 'silent', model: 'splitter', a: 'input', mute: true }],
+}
+
 export function arrange(r: Rig) {
   const done = new Set<string>(),
     columns = new Map<number, Block[]>()

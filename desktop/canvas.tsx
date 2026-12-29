@@ -870,9 +870,9 @@ export function Canvas() {
             Ports
           </button>
         </div>
-        {ui.error && (
+        {(ui.error || ui.pathWarning) && (
           <small id="hint" className="warn" role="status">
-            {ui.error}
+            {ui.error || ui.pathWarning}
           </small>
         )}
         <small id="cpu" />

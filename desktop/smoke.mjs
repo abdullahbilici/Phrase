@@ -974,7 +974,7 @@ try {
   await q.keyboard.press('/')
   await q.fill('#search', 'chorus')
   await q.keyboard.press('Enter')
-  await q.getByText(/Incomplete path/).waitFor()
+  await q.getByText(/Unconnected modules ignored/).waitFor()
   const addedSlider = q.locator('.params input').first()
   const startingValue = await addedSlider.inputValue()
   await addedSlider.press('ArrowRight')
@@ -1034,7 +1034,8 @@ try {
       globalThis.testOptions = options
     })
     globalThis.monitorCount = 0
-    ipcMain.handle('monitor', () => {
+    ipcMain.handle('monitor', (_, options) => {
+      globalThis.lastMonitor = options
       globalThis.monitorCount++
       return { ok: true }
     })
@@ -1257,10 +1258,77 @@ try {
         await app.evaluate(() => globalThis.testOptions.outputRate),
         48000,
       )
-      await q.click('#audioV')
       console.log(
         'Independent input and output rates, auto-resampling and Apply OK',
       )
+      // Isolate device settings but render the actual patches sent by the UI
+      // through native offline DSP. A silent master would also mute backing audio.
+      await app.evaluate(({ ipcMain }) => {
+        globalThis.outputPatches = []
+        ipcMain.removeHandler('apply')
+        ipcMain.handle('apply', (_, patch) => {
+          globalThis.outputPatches.push(patch)
+        })
+      })
+      await chooseRig(q, 'Signal test')
+      await settled(q, false)
+      const ports = q.locator('#ports')
+      if ((await ports.getAttribute('aria-pressed')) === 'false')
+        await ports.click()
+      const destination = q.locator('.node[data-id="output"]')
+      await destination.click()
+      const gain = q.locator('#desk .ioMeter input')
+      const startGain = Number(await gain.inputValue())
+      const gainUpdates = await app.evaluate(() => globalThis.monitorCount)
+      const wire = await q.locator('#wires .hit').last().boundingBox()
+      await q.mouse.click(wire.x + wire.width / 2, wire.y + wire.height / 2)
+      await q
+        .locator('#hint.warn')
+        .filter({ hasText: 'Guitar muted' })
+        .waitFor()
+      await settled(q, false)
+      await gain.press('ArrowRight')
+      assert.equal(Number(await gain.inputValue()), startGain + 1)
+      assert.equal(
+        await app.evaluate(() => globalThis.lastMonitor.outputGain),
+        startGain + 1,
+      )
+      assert.equal(await app.evaluate(() => globalThis.testAudio), true)
+      await q
+        .locator('.node[data-id="delay"] [data-out=true]')
+        .dragTo(destination)
+      await q.locator('#hint.warn').waitFor({ state: 'detached' })
+      await settled(q, false)
+      await destination.click()
+      assert.equal(Number(await gain.inputValue()), startGain + 1)
+      assert.equal(
+        await app.evaluate(() => globalThis.monitorCount),
+        gainUpdates + 1,
+      )
+      const patches = await app.evaluate(() => globalThis.outputPatches)
+      assert.equal(patches.length, 3)
+      assert.deepEqual(patches[2], patches[0])
+      const audible = await q.evaluate(async (patches) => {
+        const samples = Float32Array.from(
+          { length: 4096 },
+          (_, i) => Math.sin(i / 31) / 4,
+        )
+        return Promise.all(
+          patches.map(async (patch) => {
+            const wet = await window.phrase.reamp({
+              rate: 48000,
+              samples,
+              patch,
+            })
+            return wet.some((x) => x !== 0)
+          }),
+        )
+      }, patches)
+      assert.deepEqual(audible, [true, false, true])
+      console.log(
+        'Output cable cut silences the rig, gain survives reconnection OK',
+      )
+      await q.click('#audioV')
     }
     await audioDialog.getByRole('button', { name: 'Stop audio' }).click()
     await q.locator('#audioV[data-state=idle]').waitFor()

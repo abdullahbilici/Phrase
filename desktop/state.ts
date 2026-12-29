@@ -11,7 +11,8 @@ import {
   defaultParams,
   factoryRig,
   validDraft,
-  patch,
+  livePatch,
+  silentPatch,
   terminal,
   detach,
   capture,
@@ -191,6 +192,7 @@ export const ui = {
   modal: '',
   message: '',
   error: '',
+  pathWarning: '',
   saving: false,
   revision: 0,
 }
@@ -233,9 +235,10 @@ export function choose(next: Draft) {
 }
 export const find = (id: string) => d.r.nodes.find((n) => n.id === id)!
 type Change = { id: string; param: string; value: number }
-let pending: { doc: Patch; one?: Change; token: number } | undefined,
-  busy = false,
+let pending: { doc?: Patch; one?: Change; token: number } | undefined,
+  sending: Promise<void> | undefined,
   serial = 0,
+  disconnected = false,
   accepted = ''
 let studioDirty = false
 function onStudioEdits(event: Event) {
@@ -256,38 +259,70 @@ function sync(one?: Change) {
   reportEdits()
   serial++
   try {
-    const doc = clone(patch(d.r))
-    pending = { doc, one: pending || ui.error ? undefined : one, token: serial }
+    const { doc, warning } = livePatch(d.r)
+    pending = {
+      doc: clone(doc),
+      one: !doc || pending || ui.error || ui.pathWarning ? undefined : one,
+      token: serial,
+    }
+    ui.pathWarning = warning
     ui.error = ''
-    if (!busy) requestAnimationFrame(send)
+    if (!sending) requestAnimationFrame(send)
   } catch (e) {
     pending = undefined
     ui.error = (e as Error).message
   }
   draw()
 }
-async function send() {
-  if (!pending || busy) return
-  busy = true
-  const { doc, one, token } = pending
+function send() {
+  if (!pending || sending) return
+  const job = pending
   pending = undefined
+  sending = apply(job).finally(() => {
+    sending = undefined
+    draw()
+    if (pending) requestAnimationFrame(send)
+  })
+}
+// Device startup restores the last accepted patch, so flush even before the
+// first animation frame when a saved draft has no path to Output.
+export async function flushRig() {
+  while (pending || sending) {
+    send()
+    await sending
+  }
+  if (ui.error) throw Error(ui.error)
+}
+async function apply({ doc, one, token }: NonNullable<typeof pending>) {
   try {
-    if (json(doc) !== accepted) {
-      if (one && accepted) await api.set(one)
-      else await api.apply(doc)
-      accepted = json(doc)
-      ui.revision++
+    const next = doc ?? silentPatch
+    if (!doc && disconnected) return
+    if (json(next) === accepted && !disconnected) return
+    try {
+      if (one && accepted && !disconnected) await api.set(one)
+      else await api.apply(next)
+      accepted = json(next)
+    } catch (e) {
+      // Recording pins latency. Keep the processors, but use a new terminal
+      // ID so Session resets delay and reverb tails on both transitions.
+      if (doc || !accepted || !String(e).includes('changing Rig latency'))
+        throw e
+      const muted: Patch = JSON.parse(accepted)
+      const output = muted.nodes.find((n) => n.id === muted.output)
+      if (!output) throw e
+      muted.output = output.id = crypto.randomUUID()
+      output.mute = true
+      await api.apply(muted)
+      accepted = json(muted)
     }
+    disconnected = !doc
+    ui.revision++
   } catch (e) {
-    accepted = ''
+    if (pending) pending.one = undefined
     if (token === serial) {
       ui.error = String(e).split('Error: ').at(-1)!
       if (ui.error.includes('changing Rig latency')) notice(ui.error)
     }
-  } finally {
-    busy = false
-    draw()
-    requestAnimationFrame(send)
   }
 }
 export function change(action: (r: Rig) => void, one?: Change, base = d.r) {

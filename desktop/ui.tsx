@@ -706,9 +706,9 @@ function App() {
         </main>
       )}
       {ui.modal && <Dialog />}
-      {(ui.message || (ui.live && ui.error)) && (
+      {(ui.message || (ui.live && (ui.error || ui.pathWarning))) && (
         <div className="toast" role="status">
-          {ui.message || ui.error}
+          {ui.message || ui.error || ui.pathWarning}
         </div>
       )}
     </>

@@ -15,6 +15,7 @@ import { drawSignal } from './signal.ts'
 import React, { useEffect, useLayoutEffect, useState, useRef } from 'react'
 import {
   api,
+  flushRig,
   ui,
   d,
   change,
@@ -360,15 +361,16 @@ async function audio(settings: Options | null) {
   busy = true
   audioError = ''
   refresh()
-  const token = ++requestId
-  pitchFrame = 0
-  lastFrames = -1
-  running = null
-  meter = undefined
-  publishAudio(null, null)
-  update()
   try {
     const next = settings && safeStart(opts, settings)
+    if (next) await flushRig()
+    const token = ++requestId
+    pitchFrame = 0
+    lastFrames = -1
+    running = null
+    meter = undefined
+    publishAudio(null, null)
+    update()
     await api.audio(next)
     running = next
     if (next) {
@@ -815,6 +817,7 @@ function AudioDialog({ close }: { close: (ready?: boolean) => void }) {
           (!scanning && issue) ||
           audioError ||
           ui.error ||
+          ui.pathWarning ||
           (running
             ? 'Changing devices restarts audio and clears playback.'
             : 'Lower speaker volume before starting.')}
