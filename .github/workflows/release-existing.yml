@@ -1,0 +1,88 @@
+name: Release verified desktop artifacts
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/release-existing.yml']
+
+permissions:
+  actions: read
+  contents: write
+
+concurrency:
+  group: release-existing-${{ github.repository }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+    steps:
+      - name: Resolve existing tag and successful main build
+        id: source
+        shell: bash
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          api="repos/$REPO"
+          # paths matches mixed pushes too. Only publish on an isolated workflow change.
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            files=$(gh api "$api/compare/$BEFORE...$GITHUB_SHA" --jq '[.files[].filename]')
+            if ! jq -e '. == [".github/workflows/release-existing.yml"]' <<<"$files" >/dev/null; then
+              echo "Other files changed; skipping automatic release."
+              exit 0
+            fi
+          fi
+          version=$(gh api "$api/contents/desktop/package.json?ref=$GITHUB_SHA" --jq .content | base64 -d | jq -er .version)
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          tag="v$version"
+          if gh release view "$tag" --repo "$REPO" >/dev/null 2>&1; then
+            echo "$tag already published."
+            exit 0
+          fi
+          sha=$(gh api "$api/commits/refs/tags/$tag" --jq .sha)
+          [[ "$sha" =~ ^[0-9a-f]{40}$ ]]
+          runs=$(gh api "$api/actions/workflows/desktop.yml/runs?branch=main&event=push&status=success&head_sha=$sha&per_page=100")
+          run=$(jq -er --arg sha "$sha" --arg repo "$REPO" '
+            [.workflow_runs[] | select(.head_sha == $sha and .event == "push"
+              and .head_branch == "main" and .status == "completed" and .conclusion == "success"
+              and .repository.full_name == $repo and .head_repository.full_name == $repo
+              and .path == ".github/workflows/desktop.yml")][0].id // empty' <<<"$runs")
+          [[ "$run" =~ ^[0-9]+$ ]]
+          echo "Reusing main build $run at $sha for $tag"
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+          echo "TAG=$tag" >> "$GITHUB_ENV"
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          echo "SOURCE_SHA=$sha" >> "$GITHUB_ENV"
+      - uses: actions/download-artifact@v4
+        if: steps.source.outputs.run != ''
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ steps.source.outputs.run }}
+          pattern: Phrase-*
+          path: packages
+      - name: Verify three installers and publish without changing the tag
+        if: steps.source.outputs.run != ''
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir verified
+          [[ $(find packages -type f | wc -l) == 3 ]]
+          for suffix in macos-arm64.dmg windows-x64.exe linux-x64.AppImage; do
+            file="Phrase-$VERSION-$suffix"
+            path="packages/Phrase-${suffix%.*}/$file"
+            [[ -f "$path" && -s "$path" && ! -L "$path" ]]
+            mv "$path" verified/
+          done
+          cd verified
+          sha256sum *.dmg *.AppImage *.exe > SHA256SUMS.txt
+          sha256sum -c SHA256SUMS.txt
+          [[ "$(gh api "repos/$REPO/commits/refs/tags/$TAG" --jq .sha)" == "$SOURCE_SHA" ]]
+          if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then exit 0; fi
+          gh release create "$TAG" --repo "$REPO" --verify-tag --title "Phrase $TAG" \
+            --generate-notes *.dmg *.AppImage *.exe SHA256SUMS.txt
